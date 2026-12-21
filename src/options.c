@@ -444,6 +444,28 @@ void parse_playlist_ext(options_t *opt, const char *file) {
     fclose(f);
 }
 
+static void options_free_owned_node(mpv_node *node) {
+    if (!node) return;
+    if (node->format == MPV_FORMAT_STRING) {
+        free(node->u.string);
+        node->u.string = NULL;
+        return;
+    }
+    if (node->format != MPV_FORMAT_NODE_ARRAY && node->format != MPV_FORMAT_NODE_MAP) return;
+    mpv_node_list *list = node->u.list;
+    if (!list) return;
+    for (int i = 0; i < list->num; ++i) {
+        options_free_owned_node(&list->values[i]);
+        if (node->format == MPV_FORMAT_NODE_MAP && list->keys) {
+            free(list->keys[i]);
+        }
+    }
+    free(list->values);
+    free(list->keys);
+    free(list);
+    node->u.list = NULL;
+}
+
 void mpv_append_line(mpv_handle *mpv, const char *line) {
     if (!mpv || !line) return;
     char *dup = strdup(line);
@@ -507,12 +529,10 @@ void mpv_append_line(mpv_handle *mpv, const char *line) {
         }
         free(opts_dup);
         root.u.list->values = realloc(root.u.list->values, sizeof(mpv_node) * (root.u.list->num + 1));
-        root.u.list->keys = realloc(root.u.list->keys, sizeof(char *) * (root.u.list->num + 1));
-        root.u.list->keys[root.u.list->num] = strdup("options");
         root.u.list->values[root.u.list->num] = map;
         root.u.list->num++;
         mpv_command_node_async(mpv, 0, &root);
-        mpv_free_node_contents(&root);
+        options_free_owned_node(&root);
     }
     free(dup);
 }
@@ -1144,10 +1164,22 @@ void save_config(const options_t *opt, const char *path) {
 
 void options_destroy(options_t *opt) {
     if (!opt) return;
+    if (opt->videos) {
+        for (int i = 0; i < opt->video_count; ++i) {
+            free(opt->videos[i].opts);
+        }
+        free(opt->videos);
+    }
+    free(opt->mpv_opts);
     free(opt->pane_cmds);
     if (opt->pane_media) {
         for (int i = 0; i < opt->pane_cap; ++i) {
-            free(opt->pane_media[i].videos);
+            if (opt->pane_media[i].videos) {
+                for (int j = 0; j < opt->pane_media[i].video_count; ++j) {
+                    free(opt->pane_media[i].videos[j].opts);
+                }
+                free(opt->pane_media[i].videos);
+            }
             free(opt->pane_media[i].mpv_opts);
         }
     }
@@ -1156,6 +1188,12 @@ void options_destroy(options_t *opt) {
     for (int i = 0; i < opt->owned_config_argc; ++i) free(opt->owned_config_args[i]);
     free(opt->owned_config_args);
     free(opt->owned_merged_argv);
+    opt->videos = NULL;
+    opt->video_count = 0;
+    opt->video_cap = 0;
+    opt->mpv_opts = NULL;
+    opt->n_mpv_opts = 0;
+    opt->cap_mpv_opts = 0;
     opt->pane_cmds = NULL;
     opt->pane_media = NULL;
     opt->roles = NULL;

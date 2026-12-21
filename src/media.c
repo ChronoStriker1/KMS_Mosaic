@@ -41,8 +41,27 @@ static void media_update_wakeup(void *ctx) {
     }
 }
 
+static void *media_noop_fence_sync(GLenum condition, GLbitfield flags) {
+    (void)condition;
+    (void)flags;
+    return NULL;
+}
+
 static void *media_get_proc_address(void *ctx, const char *name) {
     (void)ctx;
+    if (name) {
+        /* libmpv 0.40 calls glFenceSync in ra_gl_ctx_submit_frame and appends
+         * to vsync_fences, which is only drained in ra_gl_ctx_swap_buffers
+         * (never called by the libmpv render API; upstream mpv #17217).
+         * Returning NULL from a no-op stub keeps GLES3 loader checks happy
+         * while preventing unbounded GLsync leaks; hiding glBufferStorage
+         * keeps host-mapped PBOs from relying on those fences. */
+        if (strcmp(name, "glFenceSync") == 0) return (void *)media_noop_fence_sync;
+        if (strcmp(name, "glBufferStorage") == 0 ||
+            strcmp(name, "glBufferStorageEXT") == 0) {
+            return NULL;
+        }
+    }
     return (void *)eglGetProcAddress(name);
 }
 
@@ -51,6 +70,20 @@ static int media_key_matches(const char *kv, const char *key) {
     if (!eq) return 0;
     size_t kl = (size_t)(eq - kv);
     return kl == strlen(key) && strncmp(kv, key, kl) == 0;
+}
+
+static bool media_option_list_has_key(const char *const *opts, int count, const char *key) {
+    for (int i = 0; i < count; ++i) {
+        if (media_key_matches(opts[i], key)) return true;
+    }
+    return false;
+}
+
+static bool media_user_set_option(const options_t *opt, const pane_media_config *pane_media,
+                                  const char *key) {
+    if (opt && media_option_list_has_key(opt->mpv_opts, opt->n_mpv_opts, key)) return true;
+    if (pane_media && media_option_list_has_key(pane_media->mpv_opts, pane_media->n_mpv_opts, key)) return true;
+    return false;
 }
 
 static void media_free_owned_node(mpv_node *node) {
@@ -231,6 +264,23 @@ static void media_apply_options(media_ctx *m, const options_t *opt, const pane_m
     mpv_set_option_string(m->mpv, "loop-playlist", "yes");
     if (!user_set_prefetch_playlist) mpv_set_option_string(m->mpv, "prefetch-playlist", "yes");
     if (!user_set_load_scripts) mpv_set_option_string(m->mpv, "load-scripts", "no");
+    if (!user_set_load_scripts) {
+        static const char *const builtin_script_opts[] = {
+            "ytdl",
+            "osc",
+            "load-stats-overlay",
+            "load-console",
+            "load-select",
+            "load-positioning",
+            "load-commands",
+            "load-auto-profiles",
+        };
+        for (size_t i = 0; i < sizeof(builtin_script_opts) / sizeof(builtin_script_opts[0]); ++i) {
+            if (!media_user_set_option(opt, pane_media, builtin_script_opts[i])) {
+                mpv_set_option_string(m->mpv, builtin_script_opts[i], "no");
+            }
+        }
+    }
     if (opt->shuffle) mpv_set_option_string(m->mpv, "shuffle", "yes");
     if (!user_set_vsync) mpv_set_option_string(m->mpv, "video-sync", "display-resample");
     if (!user_set_keepaspect) mpv_set_option_string(m->mpv, "keepaspect", "yes");

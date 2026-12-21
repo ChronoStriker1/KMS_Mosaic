@@ -159,6 +159,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LIBDIR="$SCRIPT_DIR/../lib/kms_mosaic"
 export KMS_MOSAIC_REEXEC="$SCRIPT_DIR/kms_mosaic"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
 rm -f "$LIBDIR"/libdrm*.so* "$LIBDIR"/libgbm.so* "$LIBDIR"/libEGL*.so* \
       "$LIBDIR"/libGLESv2.so* "$LIBDIR"/libGL*.so* "$LIBDIR"/libOpenGL.so* \
       "$LIBDIR"/libgallium*.so* "$LIBDIR"/libX11*.so* "$LIBDIR"/libXau.so* \
