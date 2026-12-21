@@ -109,6 +109,43 @@ class MediaDebuggingTests(unittest.TestCase):
         self.assertIn(cleanup_call, src)
         self.assertLess(src.find(queue_call), src.find(cleanup_call))
 
+    def test_libmpv_gl_proc_address_works_around_vsync_fence_leak(self) -> None:
+        src = MEDIA_C.read_text(encoding="utf-8")
+        self.assertIn("static void *media_noop_fence_sync(GLenum condition, GLbitfield flags)", src)
+        self.assertIn('if (strcmp(name, "glFenceSync") == 0) return (void *)media_noop_fence_sync;', src)
+        self.assertIn('strcmp(name, "glBufferStorage") == 0', src)
+        self.assertIn('strcmp(name, "glBufferStorageEXT") == 0', src)
+
+    def test_embedded_mpv_disables_mpv40_builtin_lua_scripts_by_default(self) -> None:
+        src = MEDIA_C.read_text(encoding="utf-8")
+        for opt_name in (
+            '"ytdl"',
+            '"osc"',
+            '"load-stats-overlay"',
+            '"load-console"',
+            '"load-select"',
+            '"load-positioning"',
+            '"load-commands"',
+            '"load-auto-profiles"',
+        ):
+            self.assertIn(opt_name, src)
+        self.assertIn("media_user_set_option(opt, pane_media, builtin_script_opts[i])", src)
+
+    def test_malloc_arena_count_is_bounded_for_long_runs(self) -> None:
+        main_src = (ROOT / "src" / "kms_mosaic.c").read_text(encoding="utf-8")
+        self.assertIn("mallopt(M_ARENA_MAX, 4);", main_src)
+        for name in ("macos_build_pkg.sh", "_container_build.sh"):
+            script_src = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertIn('export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"', script_src, name)
+
+    def test_options_cleanup_frees_video_and_command_node_storage(self) -> None:
+        opt_src = (ROOT / "src" / "options.c").read_text(encoding="utf-8")
+        self.assertIn("static void options_free_owned_node(mpv_node *node)", opt_src)
+        self.assertIn("options_free_owned_node(&root);", opt_src)
+        self.assertNotIn("mpv_free_node_contents(&root);", opt_src)
+        self.assertIn("free(opt->videos);", opt_src)
+        self.assertIn("free(opt->mpv_opts);", opt_src)
+
 
 if __name__ == "__main__":
     unittest.main()

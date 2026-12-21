@@ -8,6 +8,9 @@
 #ifdef __linux__
 #include <execinfo.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "app.h"
 
@@ -44,6 +47,11 @@ static void install_signal_handlers(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __GLIBC__
+    if (!getenv("MALLOC_ARENA_MAX")) {
+        mallopt(M_ARENA_MAX, 4);
+    }
+#endif
     install_signal_handlers();
     if (getenv("KMS_MPV_DEBUG")) g_debug = 1;
     setenv("mesa_glthread", "false", 0);
