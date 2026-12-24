@@ -138,10 +138,14 @@ class AppDescriptorTests(unittest.TestCase):
         env = {**os.environ, "KMS_MOSAIC_CONTROL_REQUEST": f"{self._tmp.name}/control.request"}
         if fifo:
             env["PROBE_FIFO"] = str(fifo)
-        result = subprocess.run(
-            [str(self.binary), "--no-config", *args],
-            input=STDIN_TEXT, capture_output=True, text=True, timeout=20, env=env,
-        )
+        read_end, write_end = os.pipe()
+        with open(write_end, "w", encoding="utf-8") as writer:
+            writer.write(STDIN_TEXT)
+        with open(read_end, encoding="utf-8") as stdin:
+            result = subprocess.run(
+                [str(self.binary), "--no-config", *args],
+                stdin=stdin, capture_output=True, text=True, timeout=20, env=env,
+            )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
 
