@@ -1,0 +1,180 @@
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+STDIN_TEXT = "not for the compositor\n"
+SOURCES = ("app.c", "media.c", "runtime.c", "options.c", "layout.c", "ui.c")
+NOOP_FUNCTIONS = """
+    display_connector_monitor_name display_conn_type_str display_drm_set_mode display_egl_init
+    display_gbm_init display_on_page_flip display_preflight_expect_dri_driver
+    display_preflight_expect_dri_driver_diag display_wait_for_page_flip display_warn_if_missing_dri
+    drmGetRenderDeviceNameFromFd drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
+    drmModeGetConnector drmModeSetCrtc display_page_flip
+    eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
+    frame_render gbm_device_destroy gbm_surface_destroy gbm_surface_release_buffer
+    glBindFramebuffer glFinish glGetString glViewport
+    mpv_command_node_async mpv_error_string mpv_initialize mpv_observe_property mpv_render_context_create
+    mpv_render_context_free mpv_render_context_set_update_callback mpv_render_context_update
+    mpv_request_log_messages mpv_set_option_string mpv_set_wakeup_callback mpv_terminate_destroy mpv_wait_event
+    panes_apply_layout_mode_alpha panes_compute_font_sizes panes_create panes_destroy panes_get_term
+    render_gl_blit_rt_to_screen render_gl_clear_color render_gl_destroy render_gl_ensure_rt
+    term_pane_respawn term_pane_set_font_path opendir
+""".split()
+
+
+@unittest.skipUnless(sys.platform == "linux", "the compositor only builds on Linux")
+class AppDescriptorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        tmp = pathlib.Path(cls._tmp.name)
+        (tmp / "vterm.h").write_text("", encoding="utf-8")
+        probe = tmp / "app_probe.c"
+        probe.write_text(
+            textwrap.dedent(
+                """
+                #define _GNU_SOURCE
+                #include <fcntl.h>
+                #include <poll.h>
+                #include <signal.h>
+                #include <stdio.h>
+                #include <stdlib.h>
+                #include <string.h>
+                #include <sys/eventfd.h>
+                #include <sys/syscall.h>
+                #include <unistd.h>
+                #include "app.h"
+                #include "edid.h"
+                #include "options.h"
+                #include "display.h"
+
+                static volatile sig_atomic_t stop_flag;
+                static int polls;
+                static int polled_fd0;
+
+                int display_open_drm_card(void) { return eventfd(0, 0); }
+                long panes_init_runtime(void) { return 1; }
+                long term_pane_get_fd(void) { return -1; }
+                mpv_handle *mpv_create(void) { return (mpv_handle *)&polls; }
+
+                EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read_surface, EGLContext ctx) {
+                    (void)dpy, (void)draw, (void)read_surface, (void)ctx;
+                    return EGL_TRUE;
+                }
+
+                void display_pick_connector_mode(drm_ctx *d, const options_t *opt, bool debug,
+                                                 const volatile sig_atomic_t *stop) {
+                    static drmModeRes no_connectors;
+                    (void)opt, (void)debug, (void)stop;
+                    d->res = &no_connectors;
+                }
+
+                int mpv_command_async(mpv_handle *mpv, uint64_t id, const char **args) {
+                    (void)id;
+                    if (mpv && strcmp(args[0], "loadfile") == 0) printf("loadfile=%s\\n", args[1]);
+                    return 0;
+                }
+
+                int open(const char *path, int flags, ...) {
+                    if (strncmp(path, "/dev/tty", 8) == 0) return -1;
+                    return (int)syscall(SYS_openat, AT_FDCWD, path, flags, 0600);
+                }
+
+                static void write_fifo(const char *line) {
+                    const char *path = getenv("PROBE_FIFO");
+                    int fd = path ? open(path, O_WRONLY | O_NONBLOCK) : -1;
+                    if (fd < 0) return;
+                    if (write(fd, line, strlen(line)) < 0) perror("fifo write");
+                    close(fd);
+                }
+
+                int poll(struct pollfd *fds, nfds_t count, int timeout_ms) {
+                    struct timespec timeout = {.tv_nsec = timeout_ms > 0 ? 1000000 : 0};
+                    for (nfds_t i = 0; i < count; ++i) polled_fd0 |= fds[i].fd == 0;
+                    ++polls;
+                    if (polls == 2) write_fifo("first.mp4\\n");
+                    if (polls == 6) write_fifo("second.mp4\\n");
+                    if (polls == 10) stop_flag = 1;
+                    return ppoll(fds, count, &timeout, NULL);
+                }
+
+                int main(int argc, char **argv) {
+                    int debug = 0;
+                    char left[256];
+                    int rc = app_run(argc, argv, &debug, &stop_flag);
+                    ssize_t n = read(0, left, sizeof(left) - 1);
+                    printf("polls=%d\\npolled_fd0=%d\\n", polls, polled_fd0);
+                    printf("stdin=%.*s", n > 0 ? (int)n : 0, left);
+                    return rc;
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        noops = tmp / "noops.c"
+        noops.write_text("".join(f"long {name}(void) {{ return 0; }}\n" for name in NOOP_FUNCTIONS), encoding="utf-8")
+        cls.binary = tmp / "app_probe"
+        flags = subprocess.run(
+            ["pkg-config", "--cflags", "libdrm", "gbm", "egl", "glesv2", "mpv"],
+            check=True, capture_output=True, text=True,
+        ).stdout.split()
+        subprocess.run(
+            ["cc", "-std=c11", "-Wall", "-Wextra", f"-I{tmp}", f"-I{REPO_ROOT / 'src'}", *flags,
+             *(str(REPO_ROOT / "src" / name) for name in SOURCES), str(probe), str(noops), "-o", str(cls.binary)],
+            check=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    def run_app(self, *args: str, fifo: pathlib.Path | None = None) -> list[str]:
+        env = {**os.environ, "KMS_MOSAIC_CONTROL_REQUEST": f"{self._tmp.name}/control.request"}
+        if fifo:
+            env["PROBE_FIFO"] = str(fifo)
+        read_end, write_end = os.pipe()
+        with open(write_end, "w", encoding="utf-8") as writer:
+            writer.write(STDIN_TEXT)
+        with open(read_end, encoding="utf-8") as stdin:
+            result = subprocess.run(
+                [str(self.binary), "--no-config", *args],
+                stdin=stdin, capture_output=True, text=True, timeout=20, env=env,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def assert_stdin_untouched(self, output: list[str]) -> None:
+        self.assertIn("polled_fd0=0", output)
+        self.assertEqual(output[-1], "stdin=not for the compositor")
+
+    def test_terminal_panes_leave_stdin_alone(self) -> None:
+        output = self.run_app("--no-video", "--pane-count", "3")
+        self.assertIn("polls=10", output)
+        self.assert_stdin_untouched(output)
+
+    def test_pane_playlist_fifo_accepts_entries_from_each_new_writer(self) -> None:
+        fifo = pathlib.Path(self._tmp.name) / "pane.fifo"
+        output = self.run_app(
+            "--pane-count", "2", "--pane-video", "2", "start.mp4", "--pane-playlist-fifo", "2", str(fifo), fifo=fifo,
+        )
+        loaded = [line for line in output if line.startswith("loadfile=")]
+        self.assertEqual(loaded, ["loadfile=start.mp4", "loadfile=first.mp4", "loadfile=second.mp4"])
+        self.assert_stdin_untouched(output)
+
+    def test_legacy_root_video_leaves_stdin_alone(self) -> None:
+        output = self.run_app("--pane-count", "1", "--video", "start.mp4")
+        self.assertIn("loadfile=start.mp4", output)
+        self.assert_stdin_untouched(output)
+
+    def test_listing_connectors_leaves_stdin_alone(self) -> None:
+        self.assert_stdin_untouched(self.run_app("--list-connectors"))
+
+
+if __name__ == "__main__":
+    unittest.main()
