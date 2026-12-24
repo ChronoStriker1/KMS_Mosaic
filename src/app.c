@@ -873,7 +873,7 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
     opt.fs_cycle_sec = 5;
 
     pane_runtime panes = {0};
-    media_ctx m = {0};
+    media_ctx m = {.wakeup_fd = {-1, -1}, .playlist_fifo_fd = -1};
     media_ctx *pane_media = NULL;
     drm_ctx d = {0};
     gbm_ctx g = {0};
@@ -921,9 +921,7 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
     pane_pfifo_lens = calloc((size_t)opt.pane_count, sizeof(*pane_pfifo_lens));
     if (!pane_pfifo_bufs || !pane_pfifo_lens) app_die("calloc pane playlist fifo buffers");
     for (int i = 0; i < opt.pane_count; ++i) {
-        if (opt.pane_media && opt.pane_media[i].enabled) {
-            (void)media_init_pane(&pane_media[i], &opt, &opt.pane_media[i], &decode, *debug);
-        }
+        (void)media_init_pane(&pane_media[i], &opt, &opt.pane_media[i], &decode, *debug);
     }
     bool has_legacy_root_media =
         opt.video_path || opt.video_count > 0 || opt.playlist_path || opt.playlist_ext ||
@@ -935,7 +933,7 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
         } else {
             media_shutdown(&m);
         }
-        memset(&m, 0, sizeof(m));
+        m = (media_ctx){.wakeup_fd = {-1, -1}, .playlist_fifo_fd = -1};
         use_mpv = false;
     }
     if (opt.diag) {
