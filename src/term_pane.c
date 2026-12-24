@@ -1,12 +1,12 @@
 #define _GNU_SOURCE
 #include "term_pane.h"
 #include "term_font.h"
+#include "pty_reader.h"
 #include "color.h"
 
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -57,6 +57,7 @@ struct term_pane {
     VTerm *vt;
     VTermScreen *vts;
     int pty_master;
+    pty_reader *reader;
     pid_t child_pid;
     bool dirty;
 
@@ -401,6 +402,12 @@ static int spawn_pty_shell(const char *cmd, int *master_out) {
     return pid;
 }
 
+static void start_pty_reader(term_pane *tp) {
+    fcntl(tp->pty_master, F_SETFL, O_NONBLOCK);
+    tp->reader = pty_reader_start(tp->pty_master);
+    if (!tp->reader) die("pty_reader_start");
+}
+
 static char **dup_argv(char *const argv[]){
     size_t n=0; while (argv && argv[n]) n++;
     char **copy = calloc(n+1, sizeof(char*));
@@ -648,7 +655,7 @@ term_pane* term_pane_create(const pane_layout *layout, int font_px, const char *
 
     // PTY child
     tp->child_pid = spawn_pty_argv(argv, &tp->pty_master);
-    fcntl(tp->pty_master, F_SETFL, O_NONBLOCK);
+    start_pty_reader(tp);
     set_pty_winsize(tp->pty_master, tp->layout.cols, tp->layout.rows);
 
     // Texture surface
@@ -682,7 +689,7 @@ term_pane* term_pane_create_cmd(const pane_layout *layout, int font_px, const ch
     vterm_screen_set_damage_merge(tp->vts, VTERM_DAMAGE_SCROLL);
     vterm_screen_set_callbacks(tp->vts, &pane_screen_callbacks, tp);
     tp->child_pid = spawn_pty_shell(shell_cmd, &tp->pty_master);
-    fcntl(tp->pty_master, F_SETFL, O_NONBLOCK);
+    start_pty_reader(tp);
     set_pty_winsize(tp->pty_master, tp->layout.cols, tp->layout.rows);
     int tex_w = tp->layout.cols * tp->font.tf.cell_w;
     int tex_h = tp->layout.rows * tp->font.tf.cell_h;
@@ -699,6 +706,7 @@ void term_pane_destroy(term_pane *tp) {
         term_pane_terminate_process_group(tp->child_pid, true);
         tp->child_pid = -1;
     }
+    pty_reader_stop(tp->reader);
     if (tp->pty_master>=0) close(tp->pty_master);
     pane_tex_destroy(&tp->surface);
     font_destroy(&tp->font);
@@ -804,12 +812,11 @@ static void update_damaged_rows(term_pane *tp) {
 
 bool term_pane_poll(term_pane *tp) {
     bool changed = false;
-    char buf[4096];
-    for(;;){
-        ssize_t n = read(tp->pty_master, buf, sizeof buf);
-        if (n <= 0) break;
+    const char *output;
+    size_t output_len = pty_reader_take(tp->reader, &output);
+    if (output_len > 0) {
         // Feed program output into the terminal emulator
-        vterm_input_write(tp->vt, buf, (size_t)n);
+        vterm_input_write(tp->vt, output, output_len);
         changed = true;
     }
     // Check if child exited and respawn if needed
@@ -837,7 +844,7 @@ bool term_pane_poll(term_pane *tp) {
 
 int term_pane_get_fd(const term_pane *tp) {
     if (!tp) return -1;
-    return tp->pty_master;
+    return pty_reader_wake_fd(tp->reader);
 }
 
 void term_pane_force_rebuild(term_pane *tp) {
@@ -852,6 +859,8 @@ void term_pane_respawn(term_pane *tp) {
         term_pane_terminate_process_group(tp->child_pid, true);
         tp->child_pid = -1;
     }
+    pty_reader_stop(tp->reader);
+    tp->reader = NULL;
     if (tp->pty_master>=0) { close(tp->pty_master); tp->pty_master = -1; }
     if (tp->use_shell_cmd) {
         tp->child_pid = spawn_pty_shell(tp->shell_cmd ? tp->shell_cmd : "/bin/sh", &tp->pty_master);
@@ -860,7 +869,7 @@ void term_pane_respawn(term_pane *tp) {
         char **argv = tp->argv_dup ? tp->argv_dup : fallback_argv;
         tp->child_pid = spawn_pty_argv(argv, &tp->pty_master);
     }
-    fcntl(tp->pty_master, F_SETFL, O_NONBLOCK);
+    start_pty_reader(tp);
     // Reapply size to PTY
     int cols = (tp->layout.w + tp->font.tf.cell_w - 1) / tp->font.tf.cell_w;
     int rows = (tp->layout.h + tp->font.tf.cell_h - 1) / tp->font.tf.cell_h;
