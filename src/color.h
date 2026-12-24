@@ -31,3 +31,22 @@ static inline rgb8 color_from_index(int idx) {
     return ansi16[7];
 }
 
+static inline int color_nearest_cube_level(int v) {
+    return v <= 47 ? 0 : v <= 115 ? 1 : (v - 36) / 40;
+}
+
+static inline int color_nearest_index(int r, int g, int b) {
+    int cube = 16 + 36 * color_nearest_cube_level(r) + 6 * color_nearest_cube_level(g) + color_nearest_cube_level(b);
+    int gray = 232 + (r + g + b - 10) / 30;
+    if (gray > 255) gray = 255;
+    int best_idx = 0;
+    int best_d = 1 << 30;
+    for (int i = 0; i < 18; ++i) {
+        int idx = i < 16 ? i : i == 16 ? cube : gray;
+        rgb8 c = color_from_index(idx);
+        int dr = c.r - r, dg = c.g - g, db = c.b - b;
+        int d = dr * dr + dg * dg + db * db;
+        if (d < best_d) { best_d = d; best_idx = idx; }
+    }
+    return best_idx;
+}

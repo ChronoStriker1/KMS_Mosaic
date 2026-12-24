@@ -423,19 +423,7 @@ static int sattr_to_rgb_idx(const VTermScreenCell *cell, int is_fg) {
     if (c.type == VTERM_COLOR_DEFAULT_FG || c.type == VTERM_COLOR_DEFAULT_BG)
         return is_fg ? 7 : 0; // white fg / black bg defaults
     if (c.type == VTERM_COLOR_INDEXED) return c.indexed.idx;
-    if (c.type == VTERM_COLOR_RGB) {
-        // Find closest in 256 palette
-        int best_idx = 15; int best_d = 1<<30;
-        for (int i=0;i<256;i++){
-            rgb8 cc = color_from_index(i);
-            int dr = (int)cc.r - c.rgb.red;
-            int dg = (int)cc.g - c.rgb.green;
-            int db = (int)cc.b - c.rgb.blue;
-            int d = dr*dr+dg*dg+db*db;
-            if (d<best_d){best_d=d;best_idx=i;}
-        }
-        return best_idx;
-    }
+    if (c.type == VTERM_COLOR_RGB) return color_nearest_index(c.rgb.red, c.rgb.green, c.rgb.blue);
     return is_fg ? 7 : 0;
 }
 
