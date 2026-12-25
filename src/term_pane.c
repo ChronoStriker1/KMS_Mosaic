@@ -858,6 +858,11 @@ int term_pane_get_fd(const term_pane *tp) {
     return pty_reader_wake_fd(tp->reader);
 }
 
+bool term_pane_needs_draw(term_pane *tp) {
+    vterm_screen_flush_damage(tp->vts);
+    return tp->surface.dirty || tp->pending_full_rebuild || tp->pending_dirty_count > 0;
+}
+
 void term_pane_force_rebuild(term_pane *tp) {
     if (!tp) return;
     if (tp->vts) vterm_screen_flush_damage(tp->vts);

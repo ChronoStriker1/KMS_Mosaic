@@ -17,6 +17,7 @@ typedef struct {
     int last_fullscreen;
     int last_fs_pane;
     int layout_reinit_countdown;
+    bool full_redraw;
     bool fullscreen;
     int fs_pane;
     bool fs_cycle;

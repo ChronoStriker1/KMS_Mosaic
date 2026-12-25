@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 
 #include <mpv/client.h>
@@ -10,6 +12,29 @@
 
 #include "osd.h"
 #include "term_pane.h"
+
+#define FRAME_REFRESH_INTERVAL 600
+#define FRAME_MAX_BUFFERS 4
+
+static bool frame_panes_overlap(const options_t *opt, const ui_state *ui, const pane_layout *p, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (options_pane_hidden(opt, i) || (ui->fullscreen && ui->fs_pane != i)) continue;
+        if (p[i].w < 1 || p[i].h < 1) return true;
+        for (int j = 0; j < i; ++j) {
+            if (options_pane_hidden(opt, j) || (ui->fullscreen && ui->fs_pane != j)) continue;
+            if (p[i].x < p[j].x + p[j].w && p[j].x < p[i].x + p[i].w &&
+                p[i].y < p[j].y + p[j].h && p[j].y < p[i].y + p[i].h) return true;
+        }
+    }
+    return false;
+}
+
+static void frame_scissor_pane(rotation_t rot, const pane_layout *p, int fb_w, int fb_h) {
+    if (rot == ROT_90) glScissor(p->y, fb_h - (p->x + p->w), p->h, p->w);
+    else if (rot == ROT_180) glScissor(fb_w - (p->x + p->w), fb_h - (p->y + p->h), p->w, p->h);
+    else if (rot == ROT_270) glScissor(fb_w - (p->y + p->h), p->x, p->h, p->w);
+    else glScissor(p->x, p->y, p->w, p->h);
+}
 
 void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, media_ctx *m,
                   media_ctx *pane_media,
@@ -58,9 +83,17 @@ void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, me
         return;
     }
 
+    bool full = debug || ui->full_redraw || rt->frame % FRAME_REFRESH_INTERVAL < FRAME_MAX_BUFFERS ||
+                rt->drawn_brightness != rt->transition_brightness ||
+                opt->show_osd || opt->layout_mode == 6 ||
+                frame_panes_overlap(opt, ui, pane_layouts, pane_count);
+    ui->full_redraw = false;
+    rt->drawn_brightness = rt->transition_brightness;
+    if (full) rt->full_drawn_at = rt->frame;
+
     glBindFramebuffer(GL_FRAMEBUFFER, rg->rt_fbo);
     glViewport(0, 0, logical_w, logical_h);
-    render_gl_clear_color(0.0f, 0.0f, 0.0f, 1.0f);
+    if (full) render_gl_clear_color(0.0f, 0.0f, 0.0f, 1.0f);
     glBindFramebuffer(GL_FRAMEBUFFER, rg->rt_fbo);
     render_gl_reset_state_2d();
     glViewport(0, 0, logical_w, logical_h);
@@ -121,7 +154,10 @@ void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, me
                         };
                         mpv_render_context_render(pane_ctx->mpv_gl, params);
                         if (pane_needs_render) *pane_needs_render = 0;
+                    } else if (!full) {
+                        continue;
                     }
+                    rt->pane_drawn_at[i] = rt->frame;
 
                     glBindFramebuffer(GL_FRAMEBUFFER, rg->rt_fbo);
                     render_gl_reset_state_2d();
@@ -134,7 +170,8 @@ void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, me
             if (opt->no_panes) continue;
             term_pane *tp = panes_get_term(panes, i);
             if (!tp) continue;
-            if (pane_visible) {
+            if (pane_visible && (full || term_pane_needs_draw(tp))) {
+                rt->pane_drawn_at[i] = rt->frame;
                 term_pane_render(tp, screen_w, screen_h);
                 if (debug) {
                     fprintf(stderr, "Pane %d draw at %d,%d %dx%d\n", i + 1,
@@ -184,15 +221,28 @@ void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, me
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (!rt->direct_mode) {
+        EGLint age = 0;
+        if (!full) eglQuerySurface(e->dpy, e->surf, EGL_BUFFER_AGE_EXT, &age);
+        long buffer_drawn_at = rt->frame - age;
         glViewport(0, 0, fb_w, fb_h);
-        render_gl_clear_color(0.f, 0.f, 0.f, 1.f);
-        render_gl_blit_rt_to_screen_brightness(rg, opt->rotation, rt->transition_brightness);
+        if (age <= 0 || rt->full_drawn_at > buffer_drawn_at) {
+            render_gl_clear_color(0.f, 0.f, 0.f, 1.f);
+            render_gl_blit_rt_to_screen_brightness(rg, opt->rotation, rt->transition_brightness);
+        } else {
+            glEnable(GL_SCISSOR_TEST);
+            for (int i = 0; i < pane_count; ++i) {
+                if (rt->pane_drawn_at[i] <= buffer_drawn_at) continue;
+                frame_scissor_pane(opt->rotation, &pane_layouts[i], fb_w, fb_h);
+                render_gl_blit_rt_to_screen_brightness(rg, opt->rotation, rt->transition_brightness);
+            }
+            glDisable(GL_SCISSOR_TEST);
+        }
     }
     if (snapshot_path && snapshot_written && rt->direct_mode) {
         *snapshot_written = render_gl_write_current_rgba_frame(rg, snapshot_path, fb_w, fb_h);
     }
 
-    eglSwapBuffers(e->dpy, e->surf);
+    if (!eglSwapBuffers(e->dpy, e->surf)) ui->full_redraw = true;
     if (opt->gl_finish) glFinish();
     render_gl_check(debug, "after eglSwapBuffers");
     display_page_flip(d, g);
