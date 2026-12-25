@@ -6,6 +6,14 @@ $service_script = "/usr/local/emhttp/plugins/{$plugin}/scripts/kms_mosaic-servic
 $web_wrapper = "/usr/local/bin/kms_mosaic_web";
 $web_source = "/usr/local/bin/kms_mosaic_web.py";
 
+function require_post() {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') return;
+  http_response_code(405);
+  header('Content-Type: application/json');
+  echo json_encode(['error' => 'POST required']);
+  exit;
+}
+
 function read_plugin_cfg_file($cfg_file) {
   $defaults = [
     'SERVICE' => 'enable',
@@ -21,7 +29,9 @@ function read_plugin_cfg_file($cfg_file) {
 function write_plugin_cfg_file($cfg_file, $cfg) {
   $lines = [];
   foreach ($cfg as $key => $value) {
-    $safe = str_replace('"', '\"', (string)$value);
+    if (!is_string($key) || !preg_match('/^[A-Z0-9_]+$/', $key)) continue;
+    $clean = str_replace(["\r", "\n", "\0"], '', (string)$value);
+    $safe = str_replace('"', '\"', $clean);
     $lines[] = sprintf('%s="%s"', $key, $safe);
   }
   file_put_contents($cfg_file, implode("\n", $lines) . "\n");
@@ -358,6 +368,7 @@ try {
   }
 
   if ($action === 'backend_config') {
+    require_post();
     header('Content-Type: application/json');
     $json_payload = (string)($_POST['payload'] ?? file_get_contents('php://input'));
     echo save_with_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'config', $json_payload)
@@ -366,6 +377,7 @@ try {
   }
 
   if ($action === 'backend_raw_config') {
+    require_post();
     header('Content-Type: application/json');
     $json_payload = (string)($_POST['payload'] ?? file_get_contents('php://input'));
     echo save_with_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'raw_config', $json_payload)
@@ -374,7 +386,8 @@ try {
   }
 
   if ($action === 'backend_webrtc_offer') {
-    $json_payload = $_POST['payload'] ?? $_GET['payload'] ?? file_get_contents('php://input');
+    require_post();
+    $json_payload = $_POST['payload'] ?? file_get_contents('php://input');
     $result = proxy_backend_json_post($backend . '/api/webrtc-offer', (string)$json_payload);
     output_proxy_response($result, ['Content-Type']);
   }
@@ -407,18 +420,21 @@ try {
   }
 
   if ($action === 'save') {
-    $request = array_merge($_GET, $_POST);
-    $cfg['SERVICE'] = (($request['SERVICE'] ?? 'enable') === 'enable') ? 'enable' : 'disable';
-    $cfg['WEB_SERVICE'] = (($request['WEB_SERVICE'] ?? 'enable') === 'enable') ? 'enable' : 'disable';
-    $port = (int)($request['WEB_PORT'] ?? 8788);
+    require_post();
+    $cfg['SERVICE'] = (($_POST['SERVICE'] ?? 'enable') === 'enable') ? 'enable' : 'disable';
+    $cfg['WEB_SERVICE'] = (($_POST['WEB_SERVICE'] ?? 'enable') === 'enable') ? 'enable' : 'disable';
+    $port = (int)($_POST['WEB_PORT'] ?? 8788);
     if ($port < 1 || $port > 65535) $port = 8788;
     $cfg['WEB_PORT'] = (string)$port;
-    $cfg['CONFIG_PATH'] = trim((string)($request['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf'));
-    if ($cfg['CONFIG_PATH'] === '') $cfg['CONFIG_PATH'] = '/boot/config/kms_mosaic.conf';
-    $cfg['LOG_ENABLE'] = (($request['LOG_ENABLE'] ?? 'disable') === 'enable') ? 'enable' : 'disable';
+    $cfg['CONFIG_PATH'] = trim((string)($_POST['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf'));
+    if ($cfg['CONFIG_PATH'] === '' || preg_match('/[\r\n\0]/', $cfg['CONFIG_PATH'])) {
+      $cfg['CONFIG_PATH'] = '/boot/config/kms_mosaic.conf';
+    }
+    $cfg['LOG_ENABLE'] = (($_POST['LOG_ENABLE'] ?? 'disable') === 'enable') ? 'enable' : 'disable';
     write_plugin_cfg_file($cfg_file, $cfg);
     run_service_command($service_script, 'restart');
   } elseif ($action === 'start' || $action === 'stop' || $action === 'restart') {
+    require_post();
     run_service_command($service_script, $action);
   }
 

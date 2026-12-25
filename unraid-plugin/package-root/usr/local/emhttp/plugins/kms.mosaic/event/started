@@ -2,7 +2,28 @@
 set -euo pipefail
 
 CFG=/boot/config/plugins/kms.mosaic/kms.mosaic.cfg
-[ -r "$CFG" ] && source "$CFG"
+SERVICE="enable"
+WEB_SERVICE="enable"
+if [ -r "$CFG" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*([A-Z0-9_]+)[[:space:]]*=(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    val="${BASH_REMATCH[2]}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
+      val="${val:1:${#val}-2}"
+      val="${val//\\\"/\"}"
+    elif [[ "$val" == \'*\' && ${#val} -ge 2 ]]; then
+      val="${val:1:${#val}-2}"
+    fi
+    case "$key" in
+      SERVICE) SERVICE="$val" ;;
+      WEB_SERVICE) WEB_SERVICE="$val" ;;
+    esac
+  done < "$CFG"
+fi
 
 if [ "${SERVICE:-enable}" = "enable" ] || [ "${WEB_SERVICE:-enable}" = "enable" ]; then
   /usr/local/emhttp/plugins/kms.mosaic/scripts/kms_mosaic-service start >/dev/null 2>&1 || true

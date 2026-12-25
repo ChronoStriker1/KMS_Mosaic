@@ -1072,7 +1072,7 @@ $config_path = $cfg['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf';
 
 <script>
 const kmsActionUrl = '/plugins/kms.mosaic/include/actions.php';
-const kmsCsrfToken = typeof window.csrf_token === 'string' ? window.csrf_token : '';
+const kmsCsrfToken = (typeof window.csrf_token === 'string' && window.csrf_token) ? window.csrf_token : <?php echo json_encode((string)($var['csrf_token'] ?? '')); ?>;
 let kmsEmbeddedLoaded = false;
 let kmsEmbeddedStylesInstalled = false;
 let kmsEmbeddedLoadPromise = null;
@@ -1115,7 +1115,6 @@ function kmsInstallFetchShim() {
     const method = (init?.method || (typeof input !== 'string' ? input.method : '') || 'GET').toUpperCase();
     if (method === 'POST') {
       const form = new URLSearchParams();
-      if (kmsCsrfToken) form.set('csrf_token', kmsCsrfToken);
       const contentType = (init?.headers && (init.headers['Content-Type'] || init.headers['content-type'])) || '';
       if (contentType.includes('application/json') && typeof init?.body === 'string') {
         form.set('payload', init.body);
@@ -1123,6 +1122,7 @@ function kmsInstallFetchShim() {
         const source = new URLSearchParams(init.body);
         source.forEach((value, key) => form.append(key, value));
       }
+      if (kmsCsrfToken && !form.has('csrf_token')) form.set('csrf_token', kmsCsrfToken);
       return originalFetch(url.toString(), {
         method: 'POST',
         credentials: init?.credentials || 'same-origin',
@@ -1575,13 +1575,25 @@ async function kmsPost(action, extra = {}, jsonBody = false) {
     if (kmsCsrfToken) url.searchParams.set('csrf_token', kmsCsrfToken);
     response = await fetch(url.toString(), {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(extra)
     });
-  } else {
+  } else if (action === 'status') {
     const qs = new URLSearchParams({ action, ...extra });
-    if (kmsCsrfToken) qs.set('csrf_token', kmsCsrfToken);
-    response = await fetch(`${kmsActionUrl}?${qs}`, { method: 'GET' });
+    response = await fetch(`${kmsActionUrl}?${qs}`, { method: 'GET', credentials: 'same-origin' });
+  } else {
+    const form = new URLSearchParams({ action, ...extra });
+    if (kmsCsrfToken) form.set('csrf_token', kmsCsrfToken);
+    response = await fetch(kmsActionUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: form.toString()
+    });
   }
   const contentType = response.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await response.json() : await response.text();

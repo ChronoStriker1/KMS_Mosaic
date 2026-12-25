@@ -914,7 +914,6 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
     if (decode.path) decode.fd = open(decode.path, O_RDWR | O_CLOEXEC);
     fprintf(stderr, "Video decode device: %s%s\n", decode.path ? decode.path : "(none)",
             decode.path && decode.fd < 0 ? " (open failed, decoding on the CPU)" : "");
-    bool use_mpv = media_init(&m, &opt, &decode, *debug);
     pane_media = calloc((size_t)opt.pane_count, sizeof(*pane_media));
     if (!pane_media) app_die("calloc pane_media");
     pane_pfifo_bufs = calloc((size_t)opt.pane_count, sizeof(*pane_pfifo_bufs));
@@ -927,14 +926,15 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
         opt.video_path || opt.video_count > 0 || opt.playlist_path || opt.playlist_ext ||
         opt.playlist_fifo || opt.mpv_out_path || opt.n_mpv_opts > 0 ||
         (opt.panscan && *opt.panscan) || opt.video_rotate != 0;
-    if (use_mpv && opt.pane_count > 0 && has_legacy_root_media) {
+    bool use_mpv = false;
+    if (opt.pane_count > 0 && has_legacy_root_media) {
         if (!pane_media[0].mpv) {
-            pane_media[0] = m;
-        } else {
-            media_shutdown(&m);
+            if (media_init(&pane_media[0], &opt, &decode, *debug)) {
+                opt.pane_media[0].enabled = true;
+            }
         }
-        m = (media_ctx){.wakeup_fd = {-1, -1}, .playlist_fifo_fd = -1};
-        use_mpv = false;
+    } else {
+        use_mpv = media_init(&m, &opt, &decode, *debug);
     }
     if (opt.diag) {
         rc = app_print_diag();

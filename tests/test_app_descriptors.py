@@ -18,11 +18,11 @@ NOOP_FUNCTIONS = """
     drmGetRenderDeviceNameFromFd drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
     drmModeGetConnector drmModeSetCrtc display_page_flip
     eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
-    frame_render gbm_device_destroy gbm_surface_destroy gbm_surface_release_buffer
+    gbm_device_destroy gbm_surface_destroy gbm_surface_release_buffer
     glBindFramebuffer glFinish glGetString glViewport
-    mpv_command_async mpv_error_string mpv_initialize mpv_observe_property mpv_render_context_create
-    mpv_render_context_free mpv_render_context_set_update_callback mpv_render_context_update
-    mpv_request_log_messages mpv_set_option_string mpv_set_wakeup_callback mpv_terminate_destroy mpv_wait_event
+    mpv_command_async mpv_error_string mpv_initialize mpv_observe_property
+    mpv_render_context_free
+    mpv_request_log_messages mpv_set_option_string mpv_terminate_destroy mpv_wait_event
     panes_apply_layout_mode_alpha panes_compute_font_sizes panes_create panes_destroy panes_get_term
     render_gl_blit_rt_to_screen render_gl_clear_color render_gl_destroy render_gl_ensure_rt
     term_pane_poll term_pane_respawn term_pane_set_font_path opendir
@@ -52,17 +52,64 @@ class AppDescriptorTests(unittest.TestCase):
                 #include <unistd.h>
                 #include "app.h"
                 #include "edid.h"
+                #include "frame.h"
                 #include "options.h"
                 #include "display.h"
 
                 static volatile sig_atomic_t stop_flag;
                 static int polls;
                 static int polled_fd0;
+                static int renders;
+                static int mpv_updates;
+                static int pane0_enabled;
+                static void (*saved_wakeup_cb)(void *);
+                static void *saved_wakeup_ctx;
+                static mpv_render_update_fn saved_update_cb;
+                static void *saved_update_ctx;
 
                 int display_open_drm_card(void) { return eventfd(0, 0); }
-                long panes_init_runtime(void) { return 1; }
-                long term_pane_get_fd(void) { return -1; }
+                bool panes_init_runtime(pane_runtime *panes, int pane_count) { (void)panes, (void)pane_count; return true; }
+                int term_pane_get_fd(const term_pane *tp) { (void)tp; return -1; }
                 mpv_handle *mpv_create(void) { return (mpv_handle *)&polls; }
+
+                int mpv_render_context_create(mpv_render_context **res, mpv_handle *mpv, mpv_render_param *params) {
+                    (void)mpv, (void)params;
+                    *res = (mpv_render_context *)&polls;
+                    return 0;
+                }
+
+                void mpv_set_wakeup_callback(mpv_handle *mpv, void (*cb)(void *), void *d) {
+                    (void)mpv;
+                    saved_wakeup_cb = cb;
+                    saved_wakeup_ctx = d;
+                }
+
+                void mpv_render_context_set_update_callback(mpv_render_context *ctx, mpv_render_update_fn cb, void *d) {
+                    (void)ctx;
+                    saved_update_cb = cb;
+                    saved_update_ctx = d;
+                }
+
+                uint64_t mpv_render_context_update(mpv_render_context *ctx) {
+                    (void)ctx;
+                    mpv_updates++;
+                    return getenv("PROBE_MPV_WAKEUPS") ? MPV_RENDER_UPDATE_FRAME : 0;
+                }
+
+                void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, media_ctx *m,
+                                  media_ctx *pane_media, drm_ctx *d, gbm_ctx *g, egl_ctx *e, pane_runtime *panes,
+                                  ui_state *ui, const pane_layout *slot_layouts, const pane_layout *pane_layouts,
+                                  int pane_count, int logical_w, int logical_h, int fb_w, int fb_h, int screen_w,
+                                  int screen_h, const int *pane_font_px, bool use_mpv, bool debug,
+                                  const char *snapshot_path, int snapshot_max_edge, bool *snapshot_written) {
+                    (void)rt, (void)rg, (void)m, (void)pane_media, (void)d, (void)g, (void)e, (void)panes;
+                    (void)slot_layouts, (void)pane_layouts, (void)pane_count, (void)logical_w;
+                    (void)logical_h, (void)fb_w, (void)fb_h, (void)screen_w, (void)screen_h, (void)pane_font_px;
+                    (void)use_mpv, (void)debug, (void)snapshot_path, (void)snapshot_max_edge, (void)snapshot_written;
+                    if (ui && ui->layout_reinit_countdown > 0) ui->layout_reinit_countdown--;
+                    renders++;
+                    if (opt && opt->pane_media && opt->pane_count > 0) pane0_enabled = opt->pane_media[0].enabled ? 1 : 0;
+                }
 
                 EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read_surface, EGLContext ctx) {
                     (void)dpy, (void)draw, (void)read_surface, (void)ctx;
@@ -100,6 +147,10 @@ class AppDescriptorTests(unittest.TestCase):
                     struct timespec timeout = {.tv_nsec = timeout_ms > 0 ? 1000000 : 0};
                     for (nfds_t i = 0; i < count; ++i) polled_fd0 |= fds[i].fd == 0;
                     ++polls;
+                    if (getenv("PROBE_MPV_WAKEUPS") && (polls == 5 || polls == 7 || polls == 9)) {
+                        if (saved_update_cb) saved_update_cb(saved_update_ctx);
+                        if (saved_wakeup_cb) saved_wakeup_cb(saved_wakeup_ctx);
+                    }
                     if (polls == 2) write_fifo("first.mp4\\n");
                     if (polls == 6) write_fifo("second.mp4\\n");
                     if (polls == 10) stop_flag = 1;
@@ -111,7 +162,8 @@ class AppDescriptorTests(unittest.TestCase):
                     char left[256];
                     int rc = app_run(argc, argv, &debug, &stop_flag);
                     ssize_t n = read(0, left, sizeof(left) - 1);
-                    printf("polls=%d\\npolled_fd0=%d\\n", polls, polled_fd0);
+                    printf("polls=%d\\npolled_fd0=%d\\nrenders=%d\\nmpv_updates=%d\\npane0_enabled=%d\\n",
+                           polls, polled_fd0, renders, mpv_updates, pane0_enabled);
                     printf("stdin=%.*s", n > 0 ? (int)n : 0, left);
                     return rc;
                 }
@@ -136,10 +188,12 @@ class AppDescriptorTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
-    def run_app(self, *args: str, fifo: pathlib.Path | None = None) -> list[str]:
+    def run_app(self, *args: str, fifo: pathlib.Path | None = None, extra_env: dict[str, str] | None = None) -> list[str]:
         env = {**os.environ, "KMS_MOSAIC_CONTROL_REQUEST": f"{self._tmp.name}/control.request"}
         if fifo:
             env["PROBE_FIFO"] = str(fifo)
+        if extra_env:
+            env.update(extra_env)
         read_end, write_end = os.pipe()
         with open(write_end, "w", encoding="utf-8") as writer:
             writer.write(STDIN_TEXT)
@@ -172,6 +226,14 @@ class AppDescriptorTests(unittest.TestCase):
     def test_legacy_root_video_leaves_stdin_alone(self) -> None:
         output = self.run_app("--pane-count", "1", "--video", "start.mp4")
         self.assertIn("loadfile=start.mp4", output)
+        self.assert_stdin_untouched(output)
+
+    def test_legacy_root_video_receives_mpv_wakeups_and_marks_pane_zero_media(self) -> None:
+        output = self.run_app("--video", "start.mp4", extra_env={"PROBE_MPV_WAKEUPS": "1"})
+        self.assertIn("loadfile=start.mp4", output)
+        self.assertIn("pane0_enabled=1", output)
+        self.assertIn("mpv_updates=3", output)
+        self.assertIn("renders=6", output)
         self.assert_stdin_untouched(output)
 
     def test_listing_connectors_leaves_stdin_alone(self) -> None:
