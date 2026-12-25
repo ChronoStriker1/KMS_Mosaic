@@ -1,5 +1,6 @@
 import io
 import pathlib
+import shlex
 import tempfile
 import threading
 import unittest
@@ -51,6 +52,10 @@ class ThumbnailRouteTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.server.thumbnails.close)
 
+    def queue(self, *paths: pathlib.Path) -> None:
+        lines = [f"--pane-video 1 {shlex.quote(str(path))}\n" for path in paths]
+        self.server.app_config.config_path.write_text("--pane-count 1\n--pane-media 1\n" + "".join(lines), encoding="utf-8")
+
     def get(self, path: pathlib.Path):
         url = f"http://127.0.0.1:{self.server.server_address[1]}/api/thumb.jpg?path={quote(str(path), safe='')}"
         try:
@@ -67,6 +72,7 @@ class ThumbnailRouteTests(unittest.TestCase):
     def test_thumbnail_is_a_small_jpeg_with_the_duration(self) -> None:
         clip = self.root / "it's a \"clip\" #1 & 日本.mp4"
         write_clip(clip, 640, 360, 6)
+        self.queue(clip)
 
         status, headers, body = self.get(clip)
 
@@ -79,6 +85,7 @@ class ThumbnailRouteTests(unittest.TestCase):
     def test_replaced_file_gets_a_new_thumbnail(self) -> None:
         clip = self.root / "clip.mp4"
         write_clip(clip, 640, 360, 6)
+        self.queue(clip)
         self.get(clip)
         write_clip(clip, 360, 640, 2)
 
@@ -94,6 +101,7 @@ class ThumbnailRouteTests(unittest.TestCase):
         write_clip(referenced, 640, 360, 2)
         playlist = self.root / "playlist.mp4"
         playlist.write_text(f"ffconcat version 1.0\nfile '{referenced}'\n", encoding="utf-8")
+        self.queue(broken, playlist, self.root / "missing.mp4", self.root)
 
         self.assertEqual(self.get(broken)[0], 404)
         self.assertEqual(self.get(playlist)[0], 404)
@@ -102,6 +110,17 @@ class ThumbnailRouteTests(unittest.TestCase):
         self.server.thumbnails.close()
         self.assertEqual(self.get(broken)[0], 404)
         self.assertIsNone(self.server.thumbnails.process)
+
+    def test_file_outside_the_queue_is_refused(self) -> None:
+        queued = self.root / "queued.mp4"
+        other = self.root / "other.mp4"
+        write_clip(queued, 640, 360, 2)
+        write_clip(other, 640, 360, 2)
+        self.queue(queued)
+
+        self.assertEqual(self.get(queued)[0], 200)
+        self.assertEqual(self.get(other)[0], 404)
+        self.assertEqual(self.get(self.root / "sub" / ".." / "other.mp4")[0], 404)
 
 
 class ThumbnailProxyTests(unittest.TestCase):

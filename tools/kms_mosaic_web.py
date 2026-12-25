@@ -7422,6 +7422,8 @@ class Handler(BaseHTTPRequestHandler):
             total_bytes += st.st_size
 
     def _read_thumbnail(self, source_path: str) -> bytes:
+        if not any(source_path in paths for paths in self._read_state()["pane_video_paths"]):
+            return b""
         source = Path(source_path)
         if not source.exists() or not source.is_file():
             return b""
