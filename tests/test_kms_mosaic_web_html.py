@@ -207,6 +207,12 @@ class KmsMosaicWebHtmlTests(unittest.TestCase):
         self.assertIn(".replaceAll('/api/webrtc-keepalive', keepalivePath)", html)
         self.assertIn("csrf_token=${encodeURIComponent(kmsCsrfToken)}", html)
 
+    def test_off_screen_queue_rows_skip_rendering(self):
+        html = self.module.HTML
+        rule = html[html.index("\n    .playlist-item {\n"):html.index("\n    .playlist-item.alt {")]
+        self.assertIn("content-visibility: auto;", rule)
+        self.assertIn("contain-intrinsic-size: auto 112px;", rule)
+
 
 if __name__ == "__main__":
     unittest.main()
