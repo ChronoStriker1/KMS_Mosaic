@@ -9,25 +9,6 @@ $service = $cfg['SERVICE'] ?? 'enable';
 $web_service = $cfg['WEB_SERVICE'] ?? 'enable';
 $web_port = $cfg['WEB_PORT'] ?? '8788';
 $config_path = $cfg['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf';
-$service_script = "/usr/local/emhttp/plugins/{$plugin}/scripts/kms_mosaic-service";
-$initial_status = [
-  'service' => $service,
-  'web_service' => $web_service,
-  'web_port' => $web_port,
-  'config_path' => $config_path,
-  'kms_running' => false,
-  'web_running' => false,
-  'kms_pid' => '',
-  'web_pid' => '',
-];
-$service_status_raw = @shell_exec(escapeshellcmd($service_script) . ' ' . escapeshellarg('status'));
-if (is_string($service_status_raw) && trim($service_status_raw) !== '') {
-  $decoded = json_decode($service_status_raw, true);
-  if (is_array($decoded)) {
-    $initial_status = array_merge($initial_status, $decoded);
-  }
-}
-$initial_status_json = json_encode($initial_status, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 ?>
 <div class="kms-page">
 <style>
@@ -1091,7 +1072,6 @@ $initial_status_json = json_encode($initial_status, JSON_UNESCAPED_SLASHES | JSO
 
 <script>
 const kmsActionUrl = '/plugins/kms.mosaic/include/actions.php';
-const kmsInitialStatus = <?php echo $initial_status_json ?: '{}'; ?>;
 const kmsCsrfToken = typeof window.csrf_token === 'string' ? window.csrf_token : '';
 let kmsEmbeddedLoaded = false;
 let kmsEmbeddedStylesInstalled = false;
@@ -1753,11 +1733,19 @@ function kmsSanitizeRawConfigField() {
   }
 }
 
+function kmsKeepSavedConnector(connector) {
+  const select = document.getElementById('connector');
+  if (!select || !connector) return;
+  if ([...select.options].some((option) => option.value === connector)) return;
+  select.add(new Option(connector, connector));
+}
+
 function kmsInstallEmbeddedRuntimeWrappers() {
   if (window.__kmsEmbeddedRuntimeWrappersInstalled) return;
   if (typeof window.fillForm === 'function') {
     const originalFillForm = window.fillForm;
     window.fillForm = function(state, configPath, rawConfig) {
+      kmsKeepSavedConnector(state?.connector || '');
       const result = originalFillForm.call(this, state, configPath, kmsFilterRawConfigText(rawConfig));
       kmsSanitizeRawConfigField();
       return result;
@@ -1936,7 +1924,9 @@ async function kmsEnsureEmbeddedLoaded() {
         window.fillForm(statePayload.state, statePayload.config_path, statePayload.raw_config);
       }
       if (typeof window.loadConnectorOptions === 'function') {
-        await window.loadConnectorOptions();
+        window.loadConnectorOptions().catch((err) => {
+          if (typeof window.setStatus === 'function') window.setStatus(err.message, true);
+        });
       }
       kmsMarkPluginSettingsSaved();
       if (typeof window.scheduleLivePreview === 'function') {

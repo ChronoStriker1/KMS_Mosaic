@@ -1,0 +1,292 @@
+import json
+import os
+import pathlib
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "unraid-plugin" / "package-root" / "usr" / "local"
+WEB_SOURCE = ROOT / "tools" / "kms_mosaic_web.py"
+CONFIG_TEXT = (
+    "# note é\n--connector HDMI-A-2\n--pane-count 2\n--layout stack\n"
+    "--pane 1 'btop --utf-force'\n--pane-media 2\n--pane-video 2 '/mnt/user/a b.mp4'\n"
+)
+READ_ACTIONS = ("backend_html", "backend_state", "backend_connectors")
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class OneShotCommandTests(unittest.TestCase):
+    def run_with_fake_av(self, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, "av.py").write_text("import sys\nsys.stderr.write('av imported')\nraise ImportError\n")
+            config = pathlib.Path(tmp, "kms.conf")
+            config.write_text(CONFIG_TEXT, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(WEB_SOURCE), "--config", str(config), *args],
+                capture_output=True, text=True, timeout=60, env={**os.environ, "PYTHONPATH": tmp},
+            )
+
+    def test_one_shot_commands_do_not_import_the_webrtc_stack(self):
+        for flag in ("--print-html", "--dump-state", "--dump-connectors"):
+            with self.subTest(flag=flag):
+                result = self.run_with_fake_av(flag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("av imported", result.stderr)
+
+    def test_other_commands_still_import_the_webrtc_stack(self):
+        self.assertIn("av imported", self.run_with_fake_av("--help").stderr)
+
+
+@unittest.skipUnless(shutil.which("php"), "php is required")
+class LiveBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="kms_live_backend."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.config = self.tmp / "kms_mosaic.conf"
+        self.config.write_text(CONFIG_TEXT, encoding="utf-8")
+        self.calls = self.tmp / "calls.log"
+        self.calls.touch()
+        self.source = self.bin / "kms_mosaic_web.py"
+        shutil.copy2(WEB_SOURCE, self.source)
+        wrapper = (PACKAGE / "bin" / "kms_mosaic_web").read_text(encoding="utf-8")
+        self.write_script("service", wrapper.replace("/usr/local/bin", str(self.bin)))
+        self.write_script("kms_mosaic_web", f'#!/bin/bash\necho call >> {self.calls}\nexec {self.bin}/service "$@"\n')
+        self.write_script("kms_mosaic", "#!/bin/bash\necho '1: HDMI-A-2 (connected) monitor=\"Panel\"'\n")
+        self.port = free_port()
+        self.cfg = self.tmp / "kms.mosaic.cfg"
+        self.write_cfg()
+        actions = (PACKAGE / "emhttp" / "plugins" / "kms.mosaic" / "include" / "actions.php").read_text(encoding="utf-8")
+        actions = actions.replace('"/boot/config/plugins/{$plugin}/{$plugin}.cfg"', f'"{self.cfg}"')
+        actions = actions.replace("/usr/local/bin", str(self.bin))
+        (self.tmp / "actions.php").write_text(actions, encoding="utf-8")
+        self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "PHP_CLI_SERVER_WORKERS": "4"}
+        self.php_port = free_port()
+        self.start_php()
+
+    def write_script(self, name, text):
+        path = self.bin / name
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+
+    def write_cfg(self, port=None, config=None):
+        self.cfg.write_text(f'WEB_PORT="{port or self.port}"\nCONFIG_PATH="{config or self.config}"\n')
+
+    def spawn(self, command, port):
+        process = subprocess.Popen(
+            command, env=self.env, cwd=self.tmp, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(self.kill, process)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return process
+            except OSError:
+                time.sleep(0.05)
+        self.fail(f"{command[0]} did not start")
+
+    def kill(self, process):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+    def start_php(self, *options):
+        self.php = self.spawn(
+            ["php", "-d", "display_errors=1", *options, "-S", f"127.0.0.1:{self.php_port}", "-t", str(self.tmp)],
+            self.php_port,
+        )
+
+    def start_service(self, config=None):
+        return self.spawn(
+            [str(self.bin / "service"), "--config", str(config or self.config), "--host", "127.0.0.1", "--port", str(self.port)],
+            self.port,
+        )
+
+    def call(self, action, payload=None):
+        body = None if payload is None else urllib.parse.urlencode({"payload": payload}).encode()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = f"http://127.0.0.1:{self.php_port}/actions.php?action={action}"
+        try:
+            with opener.open(url, body, timeout=90) as response:
+                return response.status, response.headers["Content-Type"], response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers["Content-Type"], error.read()
+
+    def wrapper_runs(self):
+        return len(self.calls.read_text().splitlines())
+
+    def assert_uses(self, runs, action, payload=None):
+        before = self.wrapper_runs()
+        result = self.call(action, payload)
+        self.assertEqual(self.wrapper_runs() - before, runs, action)
+        return result
+
+    def save_payloads(self):
+        state = json.loads(self.call("backend_state")[2])["state"]
+        return (
+            ("backend_config", json.dumps({"state": {**state, "visibility_mode": "no-video"}})),
+            ("backend_raw_config", json.dumps({"raw_config": "--pane-count 1\r\n# é ☃\r--layout row\n\n"})),
+            ("backend_raw_config", json.dumps({"raw_config": ""})),
+            ("backend_raw_config", json.dumps({"raw_config": "".join(f"# line {n} é\n" for n in range(120000))})),
+        )
+
+    def collect(self, runs):
+        results = {action: self.assert_uses(runs, action) for action in READ_ACTIONS}
+        for index, (action, payload) in enumerate(self.save_payloads()):
+            self.config.write_text(CONFIG_TEXT, encoding="utf-8")
+            results[f"{action} {index}"] = self.assert_uses(runs, action, payload)
+            results[f"file {index}"] = self.config.read_bytes()
+            results[f"mode {index}"] = self.config.stat().st_mode
+        self.config.write_text(CONFIG_TEXT, encoding="utf-8")
+        return results
+
+    def assert_nothing_left_behind(self):
+        names = {path.name for path in self.tmp.iterdir()}
+        self.assertEqual(names, {"bin", "kms_mosaic.conf", "calls.log", "kms.mosaic.cfg", "actions.php"})
+
+    def test_live_service_answers_exactly_like_the_wrapper(self):
+        stopped = self.collect(1)
+        self.start_service()
+        live = self.collect(0)
+        self.assertEqual(live, stopped)
+        self.assertEqual(live["file 1"], "--pane-count 1\r\n# é ☃\r--layout row\n\n".encode())
+        self.assertEqual(live["backend_html"][:2], (200, "text/html; charset=utf-8"))
+        self.assertEqual(live["backend_state"][:2], (200, "application/json"))
+        self.assertEqual(json.loads(live["backend_connectors"][2])["connectors"][0]["name"], "HDMI-A-2")
+        self.assert_nothing_left_behind()
+
+    def test_saving_an_unchanged_config_still_rewrites_the_file(self):
+        self.start_service()
+        payload = json.dumps({"raw_config": CONFIG_TEXT})
+        before = self.config.stat().st_ino
+        self.assertEqual(self.assert_uses(0, "backend_raw_config", payload)[0], 200)
+        self.assertNotEqual(self.config.stat().st_ino, before)
+        self.assert_nothing_left_behind()
+
+    def test_rejected_saves_report_the_same_error_and_keep_the_config(self):
+        bad = ("{bad", "{}", '{"state": 5}', '{"raw_config": "\\ud800"}')
+        requests = [(action, payload) for action in ("backend_config", "backend_raw_config") for payload in bad]
+        stopped = [self.assert_uses(1, *request) for request in requests]
+        self.start_service()
+        live = [self.assert_uses(1, *request) for request in requests]
+        last_line = [json.loads(body)["error"].splitlines()[-1] for _, _, body in live]
+        self.assertEqual([result[:2] for result in live], [(500, "application/json")] * len(requests))
+        self.assertEqual(last_line, [json.loads(body)["error"].splitlines()[-1] for _, _, body in stopped])
+        self.assertEqual(self.config.read_text(encoding="utf-8"), CONFIG_TEXT)
+
+    def test_service_running_an_older_file_is_not_used(self):
+        self.start_service()
+        self.assert_uses(0, "backend_state")
+        stat = self.source.stat()
+        text = self.source.read_text(encoding="utf-8").replace("<title>KMS Mosaic", "<title>KMS mosaic", 1)
+        self.source.write_text(text, encoding="utf-8")
+        os.utime(self.source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.source.stat().st_size, stat.st_size)
+        self.assertIn(b"<title>KMS mosaic", self.assert_uses(1, "backend_html")[2])
+
+    def test_service_for_another_config_is_not_used(self):
+        other = self.tmp / "other.conf"
+        other.write_text("--pane-count 1\n", encoding="utf-8")
+        self.start_service()
+        self.write_cfg(config=other)
+        self.assertEqual(json.loads(self.assert_uses(1, "backend_state")[2])["raw_config"], "--pane-count 1\n")
+        self.assert_uses(1, "backend_raw_config", '{"raw_config": "--pane-count 3\\n"}')
+        self.assertEqual(other.read_text(encoding="utf-8"), "--pane-count 3\n")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), CONFIG_TEXT)
+
+    def test_changed_port_and_foreign_server_fall_back(self):
+        self.start_service()
+        self.write_cfg(port=free_port())
+        expected = self.assert_uses(1, "backend_state")
+        self.write_cfg(port=self.php_port)
+        (self.tmp / "index.php").write_text("<?php echo 'some other site';")
+        self.assertEqual(self.assert_uses(1, "backend_state"), expected)
+
+    def test_hung_service_falls_back_and_never_writes_later(self):
+        service = self.start_service()
+        os.killpg(service.pid, signal.SIGSTOP)
+        self.assertEqual(json.loads(self.assert_uses(1, "backend_state")[2])["raw_config"], CONFIG_TEXT)
+        for text in ("# first\n", "# second\n"):
+            result = self.assert_uses(1, "backend_raw_config", json.dumps({"raw_config": text}))
+            self.assertEqual(json.loads(result[2])["raw_config"], text)
+        os.killpg(service.pid, signal.SIGCONT)
+        self.assertEqual(json.loads(self.assert_uses(0, "backend_state")[2])["raw_config"], "# second\n")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "# second\n")
+
+    def test_slow_service_is_used_until_the_timeout_and_never_writes_after_it(self):
+        source = self.source.read_text(encoding="utf-8")
+        marker = "                self._send_text(f\"{dump_state_json("
+        slow = "                time.sleep(float(payload.get('delay', 0)))\n"
+        self.source.write_text(source.replace(marker, slow + marker), encoding="utf-8")
+        actions = self.tmp / "actions.php"
+        actions.write_text(actions.read_text(encoding="utf-8").replace("30000", "3000"), encoding="utf-8")
+        self.start_service()
+        self.assert_uses(0, "backend_raw_config", '{"raw_config": "# slow\\n", "delay": 1.5}')
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "# slow\n")
+        self.assert_uses(1, "backend_raw_config", '{"raw_config": "# too slow\\n", "delay": 5}')
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "# too slow\n")
+        self.assert_uses(0, "backend_raw_config", '{"raw_config": "# newer\\n"}')
+        time.sleep(3)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "# newer\n")
+
+    def test_service_that_dies_during_a_save_does_not_lose_it(self):
+        source = self.source.read_text(encoding="utf-8")
+        marker = "                self._send_text(f\"{dump_state_json("
+        self.assertEqual(source.count(marker), 1)
+        self.source.write_text(source.replace(marker, "                os._exit(1)\n" + marker), encoding="utf-8")
+        service = self.start_service()
+        self.assert_uses(0, "backend_state")
+        result = self.assert_uses(1, "backend_raw_config", '{"raw_config": "# kept\\n"}')
+        self.assertEqual(json.loads(result[2])["raw_config"], "# kept\n")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "# kept\n")
+        self.assertIsNotNone(service.wait(10))
+
+    def test_missing_curl_falls_back(self):
+        self.start_service()
+        self.kill(self.php)
+        self.start_php("-d", "disable_functions=curl_init")
+        self.assertEqual(json.loads(self.assert_uses(1, "backend_state")[2])["raw_config"], CONFIG_TEXT)
+
+    def test_http_proxy_setting_is_ignored(self):
+        self.start_service()
+        self.kill(self.php)
+        self.env["http_proxy"] = self.env["ALL_PROXY"] = f"http://127.0.0.1:{free_port()}"
+        self.start_php()
+        self.assertEqual(json.loads(self.assert_uses(0, "backend_state")[2])["raw_config"], CONFIG_TEXT)
+
+    def test_concurrent_saves_leave_one_complete_config(self):
+        self.start_service()
+        texts = [f"# tab {tab}\n" * 2000 for tab in range(2)]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(
+                lambda n: self.call("backend_raw_config", json.dumps({"raw_config": texts[n % 2]})), range(12),
+            ))
+        self.assertEqual({result[0] for result in results}, {200})
+        self.assertEqual([json.loads(result[2])["raw_config"] for result in results], [texts[n % 2] for n in range(12)])
+        self.assertIn(self.config.read_text(encoding="utf-8"), texts)
+        self.assert_nothing_left_behind()
+
+
+if __name__ == "__main__":
+    unittest.main()

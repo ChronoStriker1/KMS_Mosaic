@@ -14,6 +14,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -26,7 +27,11 @@ import secrets
 from urllib.parse import parse_qs, urlparse
 from typing import Any
 
+ONE_SHOT_FLAGS = {"--print-html", "--dump-state", "--dump-connectors", "--write-state-json", "--write-raw-json"}
+
 try:
+    if __name__ == "__main__" and ONE_SHOT_FLAGS.intersection(sys.argv[1:]):
+        raise ImportError("one-shot commands do not stream")
     import av
     from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
     from aiortc.contrib.media import MediaRelay
@@ -80,6 +85,20 @@ def read_raw_config_text(config_path: Path) -> str:
 
 def read_state_from_config(config_path: Path) -> dict[str, Any]:
     return parse_config_text(read_raw_config_text(config_path))
+
+
+def dump_state_json(config_path: Path, raw_config: str, **extra: Any) -> str:
+    return json.dumps({
+        **extra,
+        "config_path": str(config_path),
+        "state": parse_config_text(raw_config),
+        "raw_config": raw_config,
+    })
+
+
+def one_shot_key(config_arg: str) -> str:
+    build = os.environ.get("KMS_MOSAIC_WEB_BUILD") or "unknown"
+    return hashlib.sha1(f"{build}\n".encode() + os.fsencode(os.path.abspath(config_arg))).hexdigest()
 
 
 def parse_connector_listing(text: str) -> list[dict[str, Any]]:
@@ -7169,6 +7188,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_text(self, text: str) -> None:
+        data = text.encode("utf-8")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _one_shot_command(self) -> str | None:
+        prefix = f"/api/one-shot/{self.server.one_shot_key}/"  # type: ignore[attr-defined]
+        return self.path[len(prefix):] if self.path.startswith(prefix) else None
+
     def _write_text_atomic(self, path: Path, text: str) -> None:
         write_text_atomic(path, text)
 
@@ -7366,6 +7397,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
+        if parsed.path.startswith("/api/one-shot/"):
+            command = self._one_shot_command()
+            config_path = self.app_config.config_path
+            if command == "key":
+                self._send_text(self.server.one_shot_key)  # type: ignore[attr-defined]
+            elif command == "html":
+                self._send_text(HTML)
+            elif command == "state":
+                self._send_text(dump_state_json(config_path, read_raw_config_text(config_path)))
+            elif command == "connectors":
+                self._send_text(json.dumps({"connectors": list_connectors()}))
+            else:
+                self._send_json({"error": "Not found"}, status=404)
+            return
+
         if parsed.path == "/api/state":
             self._send_json({
                 "config_path": str(self.app_config.config_path),
@@ -7467,7 +7513,8 @@ class Handler(BaseHTTPRequestHandler):
         }
         template_paths = {"/api/templates/save", "/api/templates/delete"}
         control_paths = {"/api/panes/restart", "/api/history/rollback"}
-        if self.path not in config_paths:
+        one_shot = self._one_shot_command() if self.path.startswith("/api/one-shot/") else None
+        if self.path not in config_paths and one_shot not in {"config", "raw_config"}:
             if self.path not in rtc_paths | scene_paths | template_paths | control_paths:
                 self._send_json({"error": "Not found"}, status=404)
                 return
@@ -7476,6 +7523,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         try:
             payload = json.loads(body.decode("utf-8"))
+            if one_shot:
+                text = serialize_config(payload["state"]) if one_shot == "config" else str(payload["raw_config"])
+                reread = io.StringIO(text, newline=None).getvalue()
+                self._send_text(f"{dump_state_json(self.app_config.config_path, reread, ok=True)}\n{text}")
+                return
             if self.path == "/api/webrtc-offer":
                 answer = self.webrtc.create_answer(
                     str(payload["sdp"]), str(payload["type"]),
@@ -7615,11 +7667,7 @@ def main() -> int:
         print(HTML)
         return 0
     if cli.dump_state:
-        print(json.dumps({
-            "config_path": str(config_path),
-            "state": read_state_from_config(config_path),
-            "raw_config": read_raw_config_text(config_path),
-        }))
+        print(dump_state_json(config_path, read_raw_config_text(config_path)))
         return 0
     if cli.dump_connectors:
         print(json.dumps({"connectors": list_connectors()}))
@@ -7628,22 +7676,12 @@ def main() -> int:
         payload = json.loads(Path(cli.write_state_json).read_text(encoding="utf-8"))
         state = payload["state"]
         write_text_atomic(config_path, serialize_config(state))
-        print(json.dumps({
-            "ok": True,
-            "config_path": str(config_path),
-            "state": read_state_from_config(config_path),
-            "raw_config": read_raw_config_text(config_path),
-        }))
+        print(dump_state_json(config_path, read_raw_config_text(config_path), ok=True))
         return 0
     if cli.write_raw_json:
         payload = json.loads(Path(cli.write_raw_json).read_text(encoding="utf-8"))
         write_text_atomic(config_path, str(payload["raw_config"]))
-        print(json.dumps({
-            "ok": True,
-            "config_path": str(config_path),
-            "state": read_state_from_config(config_path),
-            "raw_config": read_raw_config_text(config_path),
-        }))
+        print(dump_state_json(config_path, read_raw_config_text(config_path), ok=True))
         return 0
 
     app_config = WebConfig(
@@ -7659,6 +7697,7 @@ def main() -> int:
     )
     server = ReusableThreadingHTTPServer((app_config.host, app_config.port), Handler)
     server.app_config = app_config  # type: ignore[attr-defined]
+    server.one_shot_key = one_shot_key(cli.config)  # type: ignore[attr-defined]
     server.webrtc = WebRTCBridge(app_config)  # type: ignore[attr-defined]
     server.history = ConfigHistory(app_config.config_path)  # type: ignore[attr-defined]
     server.templates = PaneTemplateManager(app_config)  # type: ignore[attr-defined]

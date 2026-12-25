@@ -181,7 +181,22 @@ class KmsMosaicWebHtmlTests(unittest.TestCase):
         self.assertIn('kmsSanitizeRawConfigField();', html)
         self.assertIn(".replaceAll('/api/connectors', `${kmsActionUrl}?action=backend_connectors`)", html)
         self.assertIn("if (typeof window.loadConnectorOptions === 'function') {", html)
-        self.assertIn("await window.loadConnectorOptions();", html)
+        self.assertIn("window.loadConnectorOptions().catch((err) => {", html)
+        self.assertNotIn("await window.loadConnectorOptions()", html)
+
+    def test_plugin_page_keeps_saved_connector_until_displays_are_listed(self):
+        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
+        fill = html.index("window.fillForm = function(state, configPath, rawConfig)")
+        self.assertLess(fill, html.index("kmsKeepSavedConnector(state?.connector || '');", fill))
+        self.assertLess(
+            html.index("kmsKeepSavedConnector(state?.connector || '');", fill),
+            html.index("originalFillForm.call(this, state, configPath", fill),
+        )
+
+    def test_plugin_page_renders_without_running_the_service_script(self):
+        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("shell_exec", html)
+        self.assertIn("const data = await kmsPost('status');", html)
 
     def test_plugin_page_routes_all_embedded_api_calls_through_actions_proxy(self):
         html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
