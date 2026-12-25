@@ -153,7 +153,7 @@ def list_connectors() -> list[dict[str, Any]]:
 
 def write_text_atomic(target_path: Path, text: str) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_fd, tmp_name = tempfile.mkstemp(prefix=target_path.name + ".", dir=str(target_path.parent))
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{target_path.name}.", dir=str(target_path.parent))
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -675,9 +675,10 @@ def _normalize_loaded_state(state: dict[str, Any], web_state: dict[str, Any]) ->
     normalized["video_rotate"] = ""
     normalized["panscan"] = ""
     normalized["mpv_opts"] = []
+    parsed_visibility = normalize_visibility_mode(state.get("visibility_mode"))
     normalized["visibility_mode"] = normalize_visibility_mode(
         web_state.get("visibility_mode"),
-        visibility_mode_from_flags(normalized.get("flags", {})),
+        parsed_visibility if parsed_visibility != "neither" else visibility_mode_from_flags(normalized.get("flags", {})),
     )
     return normalized
 
@@ -728,205 +729,211 @@ def parse_config_text(text: str) -> dict[str, Any]:
 
         keep_line = False
         i = 0
-        while i < len(tokens):
-            tok = tokens[i]
-            nxt = tokens[i + 1] if i + 1 < len(tokens) else None
-            if tok == "--connector" and nxt is not None:
-                state["connector"] = nxt
-                i += 2
-            elif tok == "--mode" and nxt is not None:
-                state["mode"] = nxt
-                i += 2
-            elif tok == "--rotate" and nxt is not None:
-                state["rotation"] = int(nxt)
-                i += 2
-            elif tok == "--font-size" and nxt is not None:
-                state["font_size"] = int(nxt)
-                i += 2
-            elif tok == "--font" and nxt is not None:
-                state["font"] = nxt
-                i += 2
-            elif tok == "--right-frac" and nxt is not None:
-                state["right_frac"] = int(nxt)
-                i += 2
-            elif tok == "--video-frac" and nxt is not None:
-                state["video_frac"] = int(nxt)
-                i += 2
-            elif tok == "--pane-split" and nxt is not None:
-                state["pane_split"] = int(nxt)
-                i += 2
-            elif tok == "--split-tree" and nxt is not None:
-                state["split_tree"] = nxt
-                i += 2
-            elif tok == "--pane-count" and nxt is not None:
-                state["pane_count"] = max(1, int(nxt))
-                i += 2
-            elif tok == "--pane-a" and nxt is not None:
-                ensure_panes(state)
-                state["pane_commands"][0] = nxt
-                i += 2
-            elif tok == "--pane-b" and nxt is not None:
-                state["pane_count"] = max(2, int(state["pane_count"]))
-                ensure_panes(state)
-                state["pane_commands"][1] = nxt
-                i += 2
-            elif tok == "--pane-c" and nxt is not None:
-                state["pane_count"] = max(3, int(state["pane_count"]))
-                ensure_panes(state)
-                state["pane_commands"][2] = nxt
-                i += 2
-            elif tok == "--pane-d" and nxt is not None:
-                state["pane_count"] = max(4, int(state["pane_count"]))
-                ensure_panes(state)
-                state["pane_commands"][3] = nxt
-                i += 2
-            elif tok == "--pane" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                state["pane_count"] = max(int(state["pane_count"]), pane_index + 1)
-                ensure_panes(state)
-                state["pane_commands"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-media" and nxt is not None:
-                pane_index = max(0, int(nxt) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                i += 2
-            elif tok == "--pane-playlist" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_playlists"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-playlist-extended" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_playlist_extended"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-playlist-fifo" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_playlist_fifos"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-mpv-out" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_mpv_outs"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-video-rotate" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_video_rotate"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-panscan" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_panscan"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-watchdog" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_watchdogs"][pane_index] = max(0, int(tokens[i + 2]))
-                i += 3
-            elif tok == "--pane-sync-group" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_sync_groups"][pane_index] = tokens[i + 2]
-                i += 3
-            elif tok == "--pane-video" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_video_paths"][pane_index].append(tokens[i + 2])
-                i += 3
-            elif tok == "--pane-mpv-opt" and i + 2 < len(tokens):
-                pane_index = max(0, int(tokens[i + 1]) - 1)
-                _ensure_pane_media_slot(state, pane_index)
-                state["pane_mpv_opts"][pane_index].append(tokens[i + 2])
-                i += 3
-            elif tok == "--layout" and nxt is not None:
-                state["layout"] = nxt
-                i += 2
-            elif tok == "--roles" and nxt is not None:
-                state["roles"] = nxt
-                i += 2
-            elif tok == "--fs-cycle-sec" and nxt is not None:
-                state["fs_cycle_sec"] = int(nxt)
-                i += 2
-            elif tok == "--show-osd" and nxt is not None:
-                state["show_osd"] = nxt not in ("0", "false", "no")
-                i += 2
-            elif tok == "--osd-pane" and nxt is not None:
-                state["osd_pane"] = max(-1, int(nxt) - 1)
-                i += 2
-            elif tok == "--fullscreen-pane" and nxt is not None:
-                state["fullscreen_pane"] = max(-1, int(nxt) - 1)
-                i += 2
-            elif tok == "--fullscreen-cycle" and nxt is not None:
-                state["fullscreen_cycle"] = nxt not in ("0", "false", "no")
-                i += 2
-            elif tok == "--transition-ms" and nxt is not None:
-                state["transition_ms"] = max(0, min(5000, int(nxt)))
-                i += 2
-            elif tok == "--video" and nxt is not None:
-                state["video_paths"].append(nxt)
-                i += 2
-            elif tok == "--playlist" and nxt is not None:
-                state["playlist"] = nxt
-                i += 2
-            elif tok == "--playlist-extended" and nxt is not None:
-                state["playlist_extended"] = nxt
-                i += 2
-            elif tok == "--playlist-fifo" and nxt is not None:
-                state["playlist_fifo"] = nxt
-                i += 2
-            elif tok == "--mpv-out" and nxt is not None:
-                state["mpv_out"] = nxt
-                i += 2
-            elif tok == "--mpv-opt" and nxt is not None:
-                state["mpv_opts"].append(nxt)
-                i += 2
-            elif tok == "--video-rotate" and nxt is not None:
-                state["video_rotate"] = nxt
-                i += 2
-            elif tok == "--panscan" and nxt is not None:
-                state["panscan"] = nxt
-                i += 2
-            elif tok == "--visibility-mode" and nxt is not None:
-                state["visibility_mode"] = normalize_visibility_mode(nxt)
-                i += 2
-            elif tok == "--no-video":
-                state["flags"]["no_video"] = True
-                i += 1
-            elif tok == "--no-panes":
-                state["flags"]["no_panes"] = True
-                i += 1
-            elif tok == "--smooth":
-                state["flags"]["smooth"] = True
-                i += 1
-            elif tok in ("--loop", "--loop-file"):
-                state["flags"]["loop_file"] = True
-                i += 1
-            elif tok == "--loop-playlist":
-                state["flags"]["loop_playlist"] = True
-                i += 1
-            elif tok in ("--shuffle", "--randomize"):
-                state["flags"]["shuffle"] = True
-                i += 1
-            elif tok == "--atomic":
-                state["flags"]["atomic"] = True
-                i += 1
-            elif tok == "--atomic-nonblock":
-                state["flags"]["atomic"] = True
-                state["flags"]["atomic_nonblock"] = True
-                i += 1
-            elif tok == "--gl-finish":
-                state["flags"]["gl_finish"] = True
-                i += 1
-            elif tok == "--no-osd":
-                state["show_osd"] = False
-                i += 1
-            else:
-                keep_line = True
-                break
+        try:
+            while i < len(tokens):
+                tok = tokens[i]
+                nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+                if tok == "--connector" and nxt is not None:
+                    state["connector"] = nxt
+                    i += 2
+                elif tok == "--mode" and nxt is not None:
+                    state["mode"] = nxt
+                    i += 2
+                elif tok == "--rotate" and nxt is not None:
+                    state["rotation"] = int(nxt)
+                    i += 2
+                elif tok == "--font-size" and nxt is not None:
+                    state["font_size"] = int(nxt)
+                    i += 2
+                elif tok == "--font" and nxt is not None:
+                    state["font"] = nxt
+                    i += 2
+                elif tok == "--right-frac" and nxt is not None:
+                    state["right_frac"] = int(nxt)
+                    i += 2
+                elif tok == "--video-frac" and nxt is not None:
+                    state["video_frac"] = int(nxt)
+                    i += 2
+                elif tok == "--pane-split" and nxt is not None:
+                    state["pane_split"] = int(nxt)
+                    i += 2
+                elif tok == "--split-tree" and nxt is not None:
+                    state["split_tree"] = nxt
+                    i += 2
+                elif tok == "--pane-count" and nxt is not None:
+                    state["pane_count"] = max(1, int(nxt))
+                    i += 2
+                elif tok == "--pane-a" and nxt is not None:
+                    ensure_panes(state)
+                    state["pane_commands"][0] = nxt
+                    i += 2
+                elif tok == "--pane-b" and nxt is not None:
+                    state["pane_count"] = max(2, int(state["pane_count"]))
+                    ensure_panes(state)
+                    state["pane_commands"][1] = nxt
+                    i += 2
+                elif tok == "--pane-c" and nxt is not None:
+                    state["pane_count"] = max(3, int(state["pane_count"]))
+                    ensure_panes(state)
+                    state["pane_commands"][2] = nxt
+                    i += 2
+                elif tok == "--pane-d" and nxt is not None:
+                    state["pane_count"] = max(4, int(state["pane_count"]))
+                    ensure_panes(state)
+                    state["pane_commands"][3] = nxt
+                    i += 2
+                elif tok == "--pane" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    state["pane_count"] = max(int(state["pane_count"]), pane_index + 1)
+                    ensure_panes(state)
+                    state["pane_commands"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-media" and nxt is not None:
+                    pane_index = max(0, int(nxt) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    i += 2
+                elif tok == "--pane-playlist" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_playlists"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-playlist-extended" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_playlist_extended"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-playlist-fifo" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_playlist_fifos"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-mpv-out" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_mpv_outs"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-video-rotate" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_video_rotate"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-panscan" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_panscan"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-watchdog" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_watchdogs"][pane_index] = max(0, int(tokens[i + 2]))
+                    i += 3
+                elif tok == "--pane-sync-group" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_sync_groups"][pane_index] = tokens[i + 2]
+                    i += 3
+                elif tok == "--pane-video" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_video_paths"][pane_index].append(tokens[i + 2])
+                    i += 3
+                elif tok == "--pane-mpv-opt" and i + 2 < len(tokens):
+                    pane_index = max(0, int(tokens[i + 1]) - 1)
+                    _ensure_pane_media_slot(state, pane_index)
+                    state["pane_mpv_opts"][pane_index].append(tokens[i + 2])
+                    i += 3
+                elif tok == "--layout" and nxt is not None:
+                    state["layout"] = nxt
+                    i += 2
+                elif tok == "--roles" and nxt is not None:
+                    state["roles"] = nxt
+                    i += 2
+                elif tok == "--fs-cycle-sec" and nxt is not None:
+                    state["fs_cycle_sec"] = int(nxt)
+                    i += 2
+                elif tok == "--show-osd" and nxt is not None:
+                    state["show_osd"] = nxt not in ("0", "false", "no")
+                    i += 2
+                elif tok == "--osd-pane" and nxt is not None:
+                    state["osd_pane"] = max(-1, int(nxt) - 1)
+                    i += 2
+                elif tok == "--fullscreen-pane" and nxt is not None:
+                    state["fullscreen_pane"] = max(-1, int(nxt) - 1)
+                    i += 2
+                elif tok == "--fullscreen-cycle" and nxt is not None:
+                    state["fullscreen_cycle"] = nxt not in ("0", "false", "no")
+                    i += 2
+                elif tok == "--transition-ms" and nxt is not None:
+                    state["transition_ms"] = max(0, min(5000, int(nxt)))
+                    i += 2
+                elif tok == "--video" and nxt is not None:
+                    state["video_paths"].append(nxt)
+                    i += 2
+                elif tok == "--video-opt" and nxt is not None:
+                    state["mpv_opts"].append(nxt)
+                    i += 2
+                elif tok == "--playlist" and nxt is not None:
+                    state["playlist"] = nxt
+                    i += 2
+                elif tok == "--playlist-extended" and nxt is not None:
+                    state["playlist_extended"] = nxt
+                    i += 2
+                elif tok == "--playlist-fifo" and nxt is not None:
+                    state["playlist_fifo"] = nxt
+                    i += 2
+                elif tok == "--mpv-out" and nxt is not None:
+                    state["mpv_out"] = nxt
+                    i += 2
+                elif tok == "--mpv-opt" and nxt is not None:
+                    state["mpv_opts"].append(nxt)
+                    i += 2
+                elif tok == "--video-rotate" and nxt is not None:
+                    state["video_rotate"] = nxt
+                    i += 2
+                elif tok == "--panscan" and nxt is not None:
+                    state["panscan"] = nxt
+                    i += 2
+                elif tok == "--visibility-mode" and nxt is not None:
+                    state["visibility_mode"] = normalize_visibility_mode(nxt)
+                    i += 2
+                elif tok == "--no-video":
+                    state["flags"]["no_video"] = True
+                    i += 1
+                elif tok == "--no-panes":
+                    state["flags"]["no_panes"] = True
+                    i += 1
+                elif tok == "--smooth":
+                    state["flags"]["smooth"] = True
+                    i += 1
+                elif tok in ("--loop", "--loop-file"):
+                    state["flags"]["loop_file"] = True
+                    i += 1
+                elif tok == "--loop-playlist":
+                    state["flags"]["loop_playlist"] = True
+                    i += 1
+                elif tok in ("--shuffle", "--randomize"):
+                    state["flags"]["shuffle"] = True
+                    i += 1
+                elif tok == "--atomic":
+                    state["flags"]["atomic"] = True
+                    i += 1
+                elif tok == "--atomic-nonblock":
+                    state["flags"]["atomic"] = True
+                    state["flags"]["atomic_nonblock"] = True
+                    i += 1
+                elif tok == "--gl-finish":
+                    state["flags"]["gl_finish"] = True
+                    i += 1
+                elif tok == "--no-osd":
+                    state["show_osd"] = False
+                    i += 1
+                else:
+                    keep_line = True
+                    break
+        except ValueError:
+            keep_line = True
         if keep_line:
-            extra_lines.append(raw_line)
+            extra_lines.append(raw_line if i == 0 else shlex.join(tokens[i:]))
 
     state["extra_lines"] = "\n".join(extra_lines).strip()
     return _normalize_loaded_state(state, web_state)
@@ -1139,14 +1146,6 @@ class WebConfig:
     verbose: bool = False
 
 
-def write_text_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(prefix=".kms_mosaic.", dir=str(path.parent))
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    os.replace(temp_path, path)
-
-
 class ConfigHistory:
     MAX_ENTRIES = 20
     MAX_BYTES = 4 * 1024 * 1024
@@ -1266,9 +1265,13 @@ class PaneTemplateManager:
             return self._empty()
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return self._empty()
-        templates = payload.get("templates") if isinstance(payload, dict) else []
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Unable to read pane templates file {self.path.name}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"Pane templates file {self.path.name} is malformed")
+        templates = payload.get("templates")
+        if templates is not None and not isinstance(templates, list):
+            raise ValueError(f"Pane templates file {self.path.name} is malformed")
         return {"version": 1, "templates": list(templates or [])[:self.MAX_TEMPLATES]}
 
     def _write_unlocked(self, payload: dict[str, Any]) -> None:
@@ -1336,10 +1339,10 @@ class SceneManager:
             return self._empty()
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return self._empty()
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Unable to read scenes file {self.path.name}: {exc}") from exc
         if not isinstance(payload, dict):
-            return self._empty()
+            raise ValueError(f"Scenes file {self.path.name} is malformed")
         return {
             "version": 1,
             "scenes": list(payload.get("scenes") or []),
@@ -1440,7 +1443,10 @@ class SceneManager:
             if minute != self.schedule_minute:
                 self.schedule_minute = minute
                 self.applied_schedule_keys.clear()
-            payload = self.read()
+            try:
+                payload = self.read()
+            except (OSError, ValueError):
+                continue
             for schedule in payload["schedules"]:
                 key = f"{minute}:{schedule.get('id', '')}"
                 if (
@@ -1684,6 +1690,12 @@ def boost_h264_bitrate_sdp(sdp: str, start_kbps: int = 8000, max_kbps: int = 120
     if not h264_payloads:
         return sdp
 
+    existing_fmtp: set[str] = set()
+    for line in lines:
+        fmtp_match = re.match(r"a=fmtp:(\d+)\s+(.+)", line, re.IGNORECASE)
+        if fmtp_match:
+            existing_fmtp.add(fmtp_match.group(1))
+
     updated: list[str] = []
     seen_fmtp: set[str] = set()
     for line in lines:
@@ -1704,7 +1716,7 @@ def boost_h264_bitrate_sdp(sdp: str, start_kbps: int = 8000, max_kbps: int = 120
         rtpmap_match = re.match(r"a=rtpmap:(\d+)\s+H264/90000", line, re.IGNORECASE)
         if rtpmap_match:
             payload = rtpmap_match.group(1)
-            if payload not in seen_fmtp:
+            if payload not in existing_fmtp and payload not in seen_fmtp:
                 updated.append(
                     f"a=fmtp:{payload} x-google-start-bitrate={start_kbps};x-google-min-bitrate={min_kbps};x-google-max-bitrate={max_kbps}"
                 )
@@ -1946,8 +1958,6 @@ class WebRTCBridge:
         if self.preview_source is not None:
             self.preview_source.stop()
             self.preview_source = None
-        if self.loop is not None:
-            self.loop.stop()
 
     def close(self) -> None:
         if self.loop is None:
@@ -1956,6 +1966,7 @@ class WebRTCBridge:
         try:
             future.result(timeout=10.0)
         finally:
+            self.loop.call_soon_threadsafe(self.loop.stop)
             if self.thread is not None:
                 self.thread.join(timeout=2.0)
             self.thread = None
@@ -7485,24 +7496,37 @@ class Handler(BaseHTTPRequestHandler):
         status = HTTPStatus.OK
 
         range_header = self.headers.get("Range")
-        if range_header and range_header.startswith("bytes="):
+        if range_header and range_header.startswith("bytes=") and size > 0:
             spec = range_header[len("bytes="):].strip()
-            if "-" in spec:
+            if "-" in spec and "," not in spec:
                 start_text, end_text = spec.split("-", 1)
-                if start_text:
-                    start = max(0, int(start_text))
-                if end_text:
-                    end = min(size - 1, int(end_text))
-                if not start_text and end_text:
-                    suffix = min(size, int(end_text))
-                    start = max(0, size - suffix)
-                    end = size - 1
-                if start > end or start >= size:
-                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.end_headers()
-                    return
-                status = HTTPStatus.PARTIAL_CONTENT
+                start_text = start_text.strip()
+                end_text = end_text.strip()
+                try:
+                    if not start_text and not end_text:
+                        raise ValueError("Empty range")
+                    if start_text:
+                        parsed_start = int(start_text)
+                        if parsed_start < 0:
+                            raise ValueError("Negative start")
+                        parsed_end = min(size - 1, int(end_text)) if end_text else size - 1
+                    else:
+                        suffix = int(end_text)
+                        if suffix <= 0:
+                            raise ValueError("Invalid suffix")
+                        parsed_start = max(0, size - min(size, suffix))
+                        parsed_end = size - 1
+                except ValueError:
+                    pass
+                else:
+                    if parsed_start > parsed_end or parsed_start >= size:
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.end_headers()
+                        return
+                    start = parsed_start
+                    end = parsed_end
+                    status = HTTPStatus.PARTIAL_CONTENT
 
         length = end - start + 1
         self.send_response(status)
@@ -7589,7 +7613,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/scenes":
-            self._send_json(self.scenes.read())
+            try:
+                self._send_json(self.scenes.read())
+            except (OSError, ValueError) as exc:
+                self._send_json({"error": str(exc)}, status=500)
             return
 
         if parsed.path == "/api/health":
@@ -7609,7 +7636,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/templates":
-            self._send_json(self.templates.read())
+            try:
+                self._send_json(self.templates.read())
+            except (OSError, ValueError) as exc:
+                self._send_json({"error": str(exc)}, status=500)
             return
 
         if parsed.path == "/api/frame.bin":
@@ -7777,12 +7807,12 @@ class Handler(BaseHTTPRequestHandler):
                 deleted = self.scenes.delete_schedule(str(payload.get("id") or ""))
                 self._send_json({"ok": deleted, **self.scenes.read()}, status=200 if deleted else 404)
                 return
-            config_path = self.app_config.config_path
             if self.path == "/api/config":
                 state = payload["state"]
                 text = serialize_config(state)
             else:
                 text = str(payload["raw_config"])
+            parsed_state = parse_config_text(text)
             self.history.write(text, "raw" if self.path == "/api/raw_config" else "editor")
         except Exception as exc:  # pragma: no cover
             self._send_json({"error": str(exc)}, status=400)
@@ -7791,7 +7821,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({
             "ok": True,
             "config_path": str(self.app_config.config_path),
-            "state": self._read_state(),
+            "state": parsed_state,
             "raw_config": self._read_raw_config(),
         })
 

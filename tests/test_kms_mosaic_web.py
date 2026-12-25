@@ -1,5 +1,11 @@
+import asyncio
+import http.client
+import pathlib
 import sys
+import tempfile
 import textwrap
+import threading
+import time
 import re
 import inspect
 import unittest
@@ -949,6 +955,140 @@ class KmsMosaicWebConfigTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["kms_mosaic_web.py", "--host", "0.0.0.0"]):
             explicit = kms_mosaic_web.parse_cli_args()
         self.assertEqual(explicit.host, "0.0.0.0")
+
+    def test_visibility_mode_without_web_state_comment_is_preserved(self) -> None:
+        text = "--pane-count 2\n--pane-media 1\n--pane-video 1 /media/a.mp4\n--visibility-mode no-video\n"
+        parsed = kms_mosaic_web.parse_config_text(text)
+        self.assertEqual(parsed["visibility_mode"], "no-video")
+        rebuilt = kms_mosaic_web.build_config_text(parsed)
+        self.assertIn("--visibility-mode no-video", rebuilt)
+
+    def test_mixed_video_opt_line_does_not_duplicate_panes_across_saves(self) -> None:
+        text = "--video /m/x.mp4 --video-opt start=5\n--pane-a htop\n"
+        state = kms_mosaic_web.parse_config_text(text)
+        first_count = state["pane_count"]
+        for _ in range(3):
+            saved = kms_mosaic_web.build_config_text(state)
+            state = kms_mosaic_web.parse_config_text(saved)
+        self.assertEqual(state["pane_count"], first_count)
+        self.assertIn("start=5", state["pane_mpv_opts"][0])
+
+    def test_malformed_numeric_option_does_not_crash_config_parsing_or_raw_save(self) -> None:
+        parsed = kms_mosaic_web.parse_config_text("--rotate 90deg\n--pane-count 2\n")
+        self.assertEqual(parsed["pane_count"], 2)
+        self.assertIn("--rotate 90deg", parsed["extra_lines"])
+
+    def test_damaged_scenes_and_templates_files_are_not_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg = kms_mosaic_web.WebConfig(
+                config_path=tmp / "kms.conf",
+                host="127.0.0.1",
+                port=0,
+                snapshot_request_path=tmp / "req",
+                preview_lease_path=tmp / "lease",
+                snapshot_output_path=tmp / "out",
+                thumb_cache_dir=tmp / "thumbs",
+                scenes_path=tmp / "scenes.json",
+            )
+            scenes = kms_mosaic_web.SceneManager(cfg)
+            scenes.save_scene("One", kms_mosaic_web.empty_state())
+            damaged_scenes = cfg.scenes_path.read_text(encoding="utf-8")[:-5]
+            cfg.scenes_path.write_text(damaged_scenes, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                scenes.save_scene("Two", kms_mosaic_web.empty_state())
+            self.assertEqual(cfg.scenes_path.read_text(encoding="utf-8"), damaged_scenes)
+
+            templates = kms_mosaic_web.PaneTemplateManager(cfg, path=tmp / "templates.json")
+            templates.save("T1", {"type": "terminal", "command": "htop"})
+            damaged_templates = templates.path.read_text(encoding="utf-8")[:-5]
+            templates.path.write_text(damaged_templates, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                templates.save("T2", {"type": "terminal", "command": "top"})
+            self.assertEqual(templates.path.read_text(encoding="utf-8"), damaged_templates)
+
+    def test_write_text_atomic_cleans_up_temp_file_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            target = tmp / "out.conf"
+            with mock.patch.object(kms_mosaic_web.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    kms_mosaic_web.write_text_atomic(target, "hello\n")
+            self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_boost_h264_bitrate_sdp_does_not_duplicate_existing_fmtp(self) -> None:
+        sdp = (
+            "v=0\r\n"
+            "m=video 9 UDP/TLS/RTP/SAVPF 99\r\n"
+            "a=rtpmap:99 H264/90000\r\n"
+            "a=fmtp:99 level-asymmetry-allowed=1;packetization-mode=1\r\n"
+        )
+        boosted = kms_mosaic_web.boost_h264_bitrate_sdp(sdp, 8000, 12000, 2000)
+        fmtp_lines = [line for line in boosted.splitlines() if line.startswith("a=fmtp:99 ")]
+        self.assertEqual(len(fmtp_lines), 1)
+        self.assertIn("packetization-mode=1", fmtp_lines[0])
+        self.assertIn("x-google-max-bitrate=12000", fmtp_lines[0])
+
+    def test_webrtc_bridge_close_completes_without_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg = kms_mosaic_web.WebConfig(
+                config_path=tmp / "kms.conf",
+                host="127.0.0.1",
+                port=0,
+                snapshot_request_path=tmp / "req",
+                preview_lease_path=tmp / "lease",
+                snapshot_output_path=tmp / "out",
+                thumb_cache_dir=tmp / "thumbs",
+            )
+            bridge = kms_mosaic_web.WebRTCBridge(cfg)
+            bridge.loop = asyncio.new_event_loop()
+            worker = threading.Thread(target=bridge._run_loop, daemon=True)
+            bridge.thread = worker
+            worker.start()
+            started = time.monotonic()
+            bridge.close()
+            self.assertLess(time.monotonic() - started, 3.0)
+            self.assertFalse(worker.is_alive())
+
+    def test_serve_media_handles_malformed_and_multi_range_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            media = tmp / "sample.bin"
+            media.write_bytes(b"0123456789")
+            cfg = kms_mosaic_web.WebConfig(
+                config_path=tmp / "kms.conf",
+                host="127.0.0.1",
+                port=0,
+                snapshot_request_path=tmp / "req",
+                preview_lease_path=tmp / "lease",
+                snapshot_output_path=tmp / "out",
+                thumb_cache_dir=tmp / "thumbs",
+            )
+            server = kms_mosaic_web.ReusableThreadingHTTPServer(("127.0.0.1", 0), kms_mosaic_web.Handler)
+            server.app_config = cfg
+            server.one_shot_key = "test"
+            server.webrtc = kms_mosaic_web.WebRTCBridge(cfg)
+            server.history = kms_mosaic_web.ConfigHistory(cfg.config_path)
+            server.templates = kms_mosaic_web.PaneTemplateManager(cfg)
+            server.scenes = kms_mosaic_web.SceneManager(cfg, server.history)
+            server.health = kms_mosaic_web.HealthMonitor()
+            server.thumbnails = kms_mosaic_web.ThumbnailRenderer()
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for range_value in ("bytes=0-1,5-6", "bytes=abc-def", "bytes=-"):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("GET", f"/api/media?path={media}", headers={"Range": range_value})
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    conn.close()
+                    self.assertEqual(resp.status, 200, range_value)
+                    self.assertEqual(body, b"0123456789")
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":
