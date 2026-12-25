@@ -903,6 +903,7 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
         rc = app_list_connectors(&d);
         goto cleanup;
     }
+    display_wait_for_master(d.fd, stop_flag);
 
     display_warn_if_missing_dri();
     if (opt.diag) display_preflight_expect_dri_driver_diag();

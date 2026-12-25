@@ -510,6 +510,14 @@ void display_egl_init(egl_ctx *e, gbm_ctx *g, bool debug) {
     eglSwapInterval(e->dpy, 1);
 }
 
+void display_wait_for_master(int fd, const volatile sig_atomic_t *stop_flag) {
+    for (int tick = 0; tick < 100 && drmSetMaster(fd) != 0 && errno == EBUSY; ++tick) {
+        if (tick == 0) fprintf(stderr, "Another program controls the display; waiting for it.\n");
+        usleep(100000);
+        if (*stop_flag) exit(0);
+    }
+}
+
 void display_drm_set_mode(drm_ctx *d, gbm_ctx *g) {
     if (d->atomic.enabled) {
         g->bo = gbm_surface_lock_front_buffer(g->surface);

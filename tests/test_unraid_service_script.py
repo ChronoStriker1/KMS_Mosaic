@@ -24,15 +24,15 @@ class UnraidServiceScriptTests(unittest.TestCase):
 
         self.assertIn("kms_pids_from_system()", text)
         self.assertIn("wait_for_kms_exit()", text)
-        self.assertIn("kms_child_group_leaders()", text)
-        self.assertIn("ps -o pid=,pgid= --ppid", text)
+        self.assertIn("track_pane_groups()", text)
+        self.assertIn("ps -o pid= --ppid", text)
         self.assertIn('pids="$(kms_pids_from_system)"', text)
-        self.assertIn('new_groups="$(kms_child_group_leaders "$pid" || true)"', text)
-        self.assertIn('child_groups="$(printf \'%s\\n%s\\n\' \"$child_groups\" \"$new_groups\" | awk \'NF && !seen[$0]++\')"', text)
+        stop_kms = text[text.index("stop_kms() {") : text.index("start_web() {")]
+        self.assertEqual(stop_kms.count('track_pane_groups "$pid"'), 2)
         self.assertIn('for pid in $pids; do', text)
         self.assertIn('if [ "$any_running" = "false" ]; then', text)
         self.assertIn("wait_for_kms_exit 20 || true", text)
-        self.assertIn("for leader in $child_groups; do", text)
+        self.assertLess(stop_kms.index("wait_for_kms_exit 20 || true"), stop_kms.index("kill_pane_groups"))
         self.assertNotIn('child_pids="$(pgrep -P "$pid"', text)
         self.assertNotIn("for child_pid in $child_pids; do", text)
 
@@ -163,7 +163,7 @@ class UnraidServiceScriptTests(unittest.TestCase):
         self.assertIn("import aiortc", text)
         self.assertIn("import av", text)
         self.assertIn('local next_dependency_check=$SECONDS', supervise_web)
-        self.assertIn("web_preferred_python_ready && ! web_pid_uses_preferred_python", supervise_web)
+        self.assertIn('! web_pid_uses_preferred_python "$child" && web_preferred_python_ready', supervise_web)
         self.assertIn('"restarting-for-webrtc-deps"', supervise_web)
         self.assertIn('kill "$child"', supervise_web)
 
@@ -181,8 +181,7 @@ class UnraidServiceScriptTests(unittest.TestCase):
         self.assertIn('stop_supervisor "$WEB_SUPERVISOR_PIDFILE" "supervise-web"', text)
         supervise_kms = text[text.index("supervise_kms() {") : text.index("supervise_web() {")]
         self.assertIn('monitor_kms_child "$child" "$groups_file" "$reason_file" &', supervise_kms)
-        self.assertIn('child_groups="$(awk', supervise_kms)
-        self.assertIn('kill_process_group "$group"', supervise_kms)
+        self.assertLess(supervise_kms.index('read_pane_groups "$groups_file"'), supervise_kms.index("kill_pane_groups"))
         self.assertIn("cleaned_groups=", supervise_kms)
 
     def test_supervised_config_reload_uses_a_fresh_process(self) -> None:
@@ -400,6 +399,166 @@ class UnraidServiceScriptTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.wait(timeout=6)
             self.assertFalse(wait_file.exists())
+
+    def make_temp_dir(self) -> pathlib.Path:
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        return pathlib.Path(tmp_dir.name)
+
+    def service_env(self, tmp: pathlib.Path, wrapper_source: str, **overrides: str) -> dict[str, str]:
+        wrapper = tmp / "wrapper"
+        wrapper.write_text(wrapper_source, encoding="utf-8")
+        wrapper.chmod(0o755)
+        return {
+            **os.environ,
+            "KMS_MOSAIC_CFG": str(tmp / "missing.cfg"),
+            "KMS_WRAPPER": str(wrapper),
+            "KMS_PIDFILE": str(tmp / "kms.pid"),
+            "KMS_SUPERVISOR_PIDFILE": str(tmp / "supervisor.pid"),
+            "KMS_STOP_FILE": str(tmp / "stop"),
+            "KMS_OUTPUT_WAIT_FILE": str(tmp / "waiting-output"),
+            "KMS_LOG": str(tmp / "kms.log"),
+            "WEB_PIDFILE": str(tmp / "web.pid"),
+            "WEB_SUPERVISOR_PIDFILE": str(tmp / "web-supervisor.pid"),
+            "WEB_STOP_FILE": str(tmp / "web.stop"),
+            "LIFECYCLE_LOG": str(tmp / "lifecycle.log"),
+            "SNAPSHOT_REQUEST": str(tmp / "snapshot.request"),
+            "SNAPSHOT_OUTPUT": str(tmp / "snapshot.rgba"),
+            "TEST_DIR": str(tmp),
+            **overrides,
+        }
+
+    def start_supervisor(self, env: dict[str, str]) -> subprocess.Popen:
+        proc = subprocess.Popen(
+            ["bash", str(SERVICE_SCRIPT), "supervise-kms"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.addCleanup(self.stop_supervisor, proc, pathlib.Path(env["KMS_STOP_FILE"]), pathlib.Path(env["KMS_PIDFILE"]))
+        return proc
+
+    def stop_supervisor(self, proc: subprocess.Popen, stop_file: pathlib.Path, pid_file: pathlib.Path) -> None:
+        if proc.poll() is None:
+            stop_file.touch()
+            proc.terminate()
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            proc.wait(timeout=10)
+
+    def wait_for(self, condition, timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.02)
+
+    def is_alive(self, pid: int) -> bool:
+        try:
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        return stat.rsplit(") ", 1)[1][0] != "Z"
+
+    def run_service_functions(self, env: dict[str, str], commands: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", f'set -- status; source "{SERVICE_SCRIPT}" >/dev/null; {commands}'],
+            env=env, capture_output=True, text=True, timeout=20,
+        )
+
+    def test_reload_clears_every_old_pane_together_and_restarts_at_once(self) -> None:
+        tmp = self.make_temp_dir()
+        env = self.service_env(
+            tmp,
+            "#!/usr/bin/env python3\n"
+            "import os, pathlib, subprocess, sys, time\n"
+            "tmp = pathlib.Path(os.environ['TEST_DIR'])\n"
+            "with (tmp / 'starts').open('a') as f: f.write(f'{time.monotonic()}\\n')\n"
+            "if (tmp / 'ended').exists(): time.sleep(60)\n"
+            "script = 'trap \"\" TERM HUP; sleep 60 & echo $! >> \"$TEST_DIR/helpers\"; [ $0 = 0 ] && exec sleep 0.1; wait'\n"
+            "panes = [subprocess.Popen(['bash', '-c', script, str(n)], start_new_session=True) for n in range(5)]\n"
+            "time.sleep(1)\n"
+            "panes[0].wait()\n"
+            "time.sleep(1.5)\n"
+            "(tmp / 'ended').write_text(str(time.monotonic()))\n"
+            "os._exit(75)\n",
+            SUPERVISOR_POLL_INTERVAL="0.05",
+        )
+        self.start_supervisor(env)
+        starts = tmp / "starts"
+        self.wait_for(lambda: starts.exists() and len(starts.read_text(encoding="utf-8").splitlines()) == 2, 15)
+
+        gap = float(starts.read_text(encoding="utf-8").splitlines()[1]) - float((tmp / "ended").read_text(encoding="utf-8"))
+        helpers = [int(pid) for pid in (tmp / "helpers").read_text(encoding="utf-8").split()]
+        self.assertEqual(len(helpers), 5)
+        self.assertEqual([pid for pid in helpers if self.is_alive(pid)], [])
+        self.assertLess(gap, 3)
+
+    def test_pane_records_drop_programs_that_ended(self) -> None:
+        tmp = self.make_temp_dir()
+        env = self.service_env(
+            tmp,
+            "#!/usr/bin/env python3\n"
+            "import subprocess, time\n"
+            "for _ in range(10): subprocess.run(['sleep', '0.2'], start_new_session=True)\n"
+            "subprocess.Popen(['sleep', '8'], start_new_session=True)\n"
+            "time.sleep(60)\n",
+            SUPERVISOR_POLL_INTERVAL="0.05",
+        )
+        self.start_supervisor(env)
+        time.sleep(4)
+        child = (tmp / "kms.pid").read_text(encoding="utf-8").strip()
+        records = (tmp / f"kms.pid.groups.{child}").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(records), 1)
+
+    def test_a_reused_pane_id_is_never_signalled(self) -> None:
+        tmp = self.make_temp_dir()
+        env = self.service_env(tmp, "#!/bin/bash\n")
+        unrelated = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        pane = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(unrelated.wait)
+        self.addCleanup(unrelated.kill)
+        self.addCleanup(pane.kill)
+        started = pathlib.Path(f"/proc/{pane.pid}/stat").read_text(encoding="utf-8").rsplit(") ", 1)[1].split()[19]
+        (tmp / "groups").write_text(f"{unrelated.pid} 1\n{pane.pid} {started}\n", encoding="utf-8")
+
+        result = self.run_service_functions(
+            env, f'declare -A PANE_GROUPS=(); read_pane_groups "{tmp / "groups"}"; kill_pane_groups'
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(pane.wait(timeout=5), -signal.SIGTERM)
+        self.assertIsNone(unrelated.poll())
+
+    def test_stale_web_pidfile_never_signals_another_program(self) -> None:
+        tmp = self.make_temp_dir()
+        unrelated = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(unrelated.wait)
+        self.addCleanup(unrelated.kill)
+        (tmp / "web.pid").write_text(f"{unrelated.pid}\n", encoding="utf-8")
+
+        result = self.run_service_functions(self.service_env(tmp, "#!/bin/bash\n"), "stop_web")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(unrelated.poll())
+        self.assertFalse((tmp / "web.pid").exists())
+
+    def test_stop_interrupts_the_restart_delay(self) -> None:
+        tmp = self.make_temp_dir()
+        proc = self.start_supervisor(self.service_env(tmp, "#!/bin/bash\nexit 7\n", RESTART_DELAY="15"))
+        log = tmp / "lifecycle.log"
+        self.wait_for(lambda: log.exists() and "event=unexpected-exit" in log.read_text(encoding="utf-8"), 5)
+        time.sleep(0.3)
+
+        proc.terminate()
+
+        self.assertEqual(proc.wait(timeout=5), 0)
+
+    def test_repeated_instant_reloads_are_paced(self) -> None:
+        tmp = self.make_temp_dir()
+        self.start_supervisor(self.service_env(tmp, "#!/bin/bash\necho run >> \"$TEST_DIR/runs\"\nexit 75\n"))
+        time.sleep(3.5)
+        self.assertIn(len((tmp / "runs").read_text(encoding="utf-8").splitlines()), (1, 2, 3))
 
     def test_unraid_defaults_to_event_driven_atomic_presentation(self) -> None:
         text = SERVICE_SCRIPT.read_text(encoding="utf-8")
