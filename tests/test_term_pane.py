@@ -135,6 +135,19 @@ PROBE = """
                 if (took > longest) longest = took;
             }
             printf("first=%.1f longest=%.1f\\n", first, longest);
+        } else if (strcmp(argv[1], "restarts") == 0) {
+            double start = term_pane_now_ms(), restart_at = atof(argv[6]) * 1000.0;
+            int polls = 0;
+            for (double now = 0; now < atof(argv[5]) * 1000.0; now = term_pane_now_ms() - start) {
+                if (restart_at > 0 && now >= restart_at) {
+                    term_pane_respawn(tp);
+                    restart_at = 0;
+                }
+                if (!readable(tp, 10)) continue;
+                term_pane_poll(tp, 4.0);
+                ++polls;
+            }
+            printf("polls=%d\\n", polls);
         } else {
             if (strcmp(argv[1], "resize") == 0) {
                 if (!readable(tp, 5000)) return 3;
@@ -197,6 +210,34 @@ class TermPaneTests(unittest.TestCase):
 
     def shown_text(self, out: str) -> list[str]:
         return ["".join(chr(int(c, 16)) for c in line.split() if c != "0") for line in out.splitlines()]
+
+    def run_restarts(self, command: str, seconds: float, restart_at: float = 0) -> tuple[list[float], int]:
+        with tempfile.NamedTemporaryFile(dir=self.tmp) as log:
+            out = self.run_probe("restarts", 80, 24, f"date +%s.%N >> {log.name}; {command}", str(seconds), str(restart_at))
+            starts = [float(line) for line in pathlib.Path(log.name).read_text(encoding="utf-8").split()]
+        return [later - first for first, later in zip(starts, starts[1:])], int(out.split("polls=")[1])
+
+    def test_program_that_fails_at_once_restarts_once_per_second(self) -> None:
+        gaps, polls = self.run_restarts("exit 1", 2.7)
+        self.assertEqual(len(gaps), 2)
+        self.assertGreater(min(gaps), 0.9)
+        self.assertLess(polls, 60)
+
+    def test_program_that_ran_longer_restarts_immediately(self) -> None:
+        gaps, _ = self.run_restarts("sleep 1.2", 1.9)
+        self.assertEqual(len(gaps), 1)
+        self.assertLess(gaps[0], 1.4)
+
+    def test_program_without_a_terminal_restarts_after_it_exits(self) -> None:
+        gaps, polls = self.run_restarts("exec </dev/null >/dev/null 2>&1; sleep 1.5", 2.4)
+        self.assertEqual(len(gaps), 1)
+        self.assertGreater(gaps[0], 1.5)
+        self.assertLess(polls, 40)
+
+    def test_manual_restart_does_not_wait(self) -> None:
+        gaps, _ = self.run_restarts("exit 1", 0.6, restart_at=0.2)
+        self.assertEqual(len(gaps), 1)
+        self.assertLess(gaps[0], 0.5)
 
     def test_parsed_output_does_not_keep_the_main_loop_awake(self) -> None:
         self.assertIn("ready_after_parse=0", self.run_probe("quiet", 80, 24, "printf X; sleep 30"))

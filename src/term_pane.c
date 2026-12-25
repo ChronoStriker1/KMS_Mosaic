@@ -27,6 +27,7 @@
 
 #define TERM_PANE_MAX_DIRTY_RANGES 16
 #define TERM_PANE_INPUT_SLICE 256
+#define TERM_PANE_RESPAWN_MIN_MS 1000
 
 typedef struct {
     uint32_t cp;
@@ -62,6 +63,7 @@ struct term_pane {
     pty_reader *reader;
     const char *backlog;
     size_t backlog_len;
+    double started_ms;
     pid_t child_pid;
     bool dirty;
 
@@ -406,7 +408,14 @@ static int spawn_pty_shell(const char *cmd, int *master_out) {
     return pid;
 }
 
+static double term_pane_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
 static void start_pty_reader(term_pane *tp) {
+    tp->started_ms = term_pane_now_ms();
     fcntl(tp->pty_master, F_SETFL, O_NONBLOCK);
     tp->reader = pty_reader_start(tp->pty_master);
     if (!tp->reader) die("pty_reader_start");
@@ -815,12 +824,6 @@ static void term_pane_feed(term_pane *tp, const char *buf, size_t len) {
     if (complete < len) vterm_input_write(tp->vt, buf + complete, len - complete);
 }
 
-static double term_pane_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
-}
-
 bool term_pane_poll(term_pane *tp, double budget_ms) {
     bool changed = false;
     if (tp->backlog_len == 0) tp->backlog_len = pty_reader_take(tp->reader, &tp->backlog);
@@ -838,9 +841,11 @@ bool term_pane_poll(term_pane *tp, double budget_ms) {
         return changed;
     }
     // Check if child exited and respawn if needed
-    if (tp->child_pid > 0 && pty_reader_finished(tp->reader)) {
-        int status=0; pid_t r = waitpid(tp->child_pid, &status, WNOHANG);
-        if (r == tp->child_pid) {
+    if (tp->child_pid > 0 && pty_reader_finished(tp->reader) &&
+        term_pane_now_ms() - tp->started_ms >= TERM_PANE_RESPAWN_MIN_MS) {
+        siginfo_t exited = {0};
+        waitid(P_PID, (id_t)tp->child_pid, &exited, WEXITED | WNOHANG | WNOWAIT);
+        if (exited.si_pid == tp->child_pid) {
             term_pane_respawn(tp);
             changed = true;
         }

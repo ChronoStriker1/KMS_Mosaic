@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #define PTY_READER_CAPACITY (1024 * 1024)
+#define PTY_READER_CLOSED_RECHECK_MS 250
 
 struct pty_reader {
     pthread_t thread;
@@ -59,8 +60,14 @@ static void *pty_reader_main(void *arg) {
         }
         pthread_mutex_unlock(&r->lock);
         eventfd_write(r->wake_fd, 1);
-        if (n <= 0) return NULL;
+        if (n <= 0) break;
     }
+    struct pollfd stop = {.fd = r->stop_fd, .events = POLLIN};
+    for (int wait_ms = 5; poll(&stop, 1, wait_ms) <= 0;) {
+        eventfd_write(r->wake_fd, 1);
+        wait_ms = wait_ms * 2 < PTY_READER_CLOSED_RECHECK_MS ? wait_ms * 2 : PTY_READER_CLOSED_RECHECK_MS;
+    }
+    return NULL;
 }
 
 static void pty_reader_free(pty_reader *r) {
@@ -137,10 +144,8 @@ size_t pty_reader_take(pty_reader *r, const char **data) {
     r->fill = r->drain;
     r->drain = filled;
     r->fill_len = 0;
-    bool closed = r->closed;
     pthread_cond_signal(&r->space);
     pthread_mutex_unlock(&r->lock);
-    if (closed) eventfd_write(r->wake_fd, 1);
     *data = filled;
     return len;
 }
