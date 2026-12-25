@@ -23,7 +23,7 @@ STARTUP_MEDIA_TIMEOUT="${STARTUP_MEDIA_TIMEOUT:-300}"
 RUNTIME_HEALTH_INTERVAL="${RUNTIME_HEALTH_INTERVAL:-30}"
 RUNTIME_HEALTH_TIMEOUT="${RUNTIME_HEALTH_TIMEOUT:-15}"
 RELOAD_EXIT_CODE="${RELOAD_EXIT_CODE:-75}"
-RELOAD_RESTART_DELAY="${RELOAD_RESTART_DELAY:-2}"
+RELOAD_RESTART_DELAY="${RELOAD_RESTART_DELAY:-0}"
 HEALTH_RESTART_DELAY="${HEALTH_RESTART_DELAY:-2}"
 BOOT_SETTLE_RESTART_DELAY="${BOOT_SETTLE_RESTART_DELAY:-90}"
 WEB_RECOVERY_INTERVAL="${WEB_RECOVERY_INTERVAL:-30}"
@@ -77,22 +77,29 @@ lifecycle_event() {
   trim_file "$LIFECYCLE_LOG" "$LIFECYCLE_MAX_BYTES"
 }
 
+nap() {
+  [ "${stopping:-0}" -eq 0 ] || return 0
+  sleep "$1" &
+  wait "$!" || true
+}
+
+read_proc_stat() {
+  local stat=""
+  { IFS= read -r -d '' stat < "/proc/$1/stat"; } 2>/dev/null || true
+  read -r -a PROC_STAT <<< "${stat##*) }"
+  [ "${#PROC_STAT[@]}" -gt 19 ]
+}
+
 pid_is_running() {
   local pid="$1"
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
-  local state
-  state="$(ps -o stat= -p "$pid" 2>/dev/null | awk 'NR == 1 {print $1}')"
-  [ -n "$state" ] && [[ "$state" != Z* ]]
+  read_proc_stat "$pid" && [ "${PROC_STAT[0]}" != "Z" ]
 }
 
 supervised_child_is_active() {
   local pid="$1"
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
-  local state=""
-  if [ -r "/proc/${pid}/stat" ]; then
-    state="$(sed -n 's/^.*) \([A-Z]\) .*$/\1/p' "/proc/${pid}/stat" 2>/dev/null || true)"
-  fi
-  [ "$state" != "Z" ]
+  ! read_proc_stat "$pid" || [ "${PROC_STAT[0]}" != "Z" ]
 }
 
 pidfile_process_running() {
@@ -331,17 +338,16 @@ wait_for_configured_media() {
 }
 
 request_fresh_render() {
-  local waited=0
+  local deadline=$((SECONDS + STARTUP_HEALTH_TIMEOUT))
   rm -f "$SNAPSHOT_OUTPUT" 2>/dev/null || true
   touch "$SNAPSHOT_REQUEST"
-  while [ "$waited" -lt "$STARTUP_HEALTH_TIMEOUT" ]; do
+  while [ "$SECONDS" -le "$deadline" ]; do
     is_kms_running || return 1
     [ -e "$KMS_OUTPUT_WAIT_FILE" ] && return 2
     if [ -s "$SNAPSHOT_OUTPUT" ]; then
       return 0
     fi
-    sleep 1
-    waited=$((waited + 1))
+    sleep 0.1
   done
   return 1
 }
@@ -389,13 +395,74 @@ snapshot_fingerprint() {
   stat -c '%i:%Y:%s' "$SNAPSHOT_OUTPUT" 2>/dev/null || true
 }
 
-record_kms_child_groups() {
-  local child="$1"
-  local groups_file="$2"
-  local new_groups=""
-  new_groups="$(kms_child_group_leaders "$child" || true)"
-  [ -n "$new_groups" ] || return 0
-  printf '%s\n' "$new_groups" >> "$groups_file"
+pane_group_is_ours() {
+  if read_proc_stat "$1"; then
+    [ "${PROC_STAT[2]}" = "$1" ] && [ "${PROC_STAT[19]}" = "$2" ]
+  else
+    kill -0 -- "-$1" 2>/dev/null
+  fi
+}
+
+track_pane_groups() {
+  local parent="$1"
+  local group
+  local children=()
+  PANE_GROUPS_CHANGED=0
+  for group in "${!PANE_GROUPS[@]}"; do
+    pane_group_is_ours "$group" "${PANE_GROUPS[$group]}" && continue
+    unset "PANE_GROUPS[$group]"
+    PANE_GROUPS_CHANGED=1
+  done
+  if [ -e "/proc/$$/task/$$/children" ]; then
+    { read -r -a children < "/proc/${parent}/task/${parent}/children"; } 2>/dev/null || true
+  else
+    children=($(ps -o pid= --ppid "$parent" 2>/dev/null || true))
+  fi
+  for group in "${children[@]}"; do
+    [ -z "${PANE_GROUPS[$group]:-}" ] && read_proc_stat "$group" || continue
+    [ "${PROC_STAT[1]}" = "$parent" ] && [ "${PROC_STAT[2]}" = "$group" ] || continue
+    PANE_GROUPS[$group]="${PROC_STAT[19]}"
+    PANE_GROUPS_CHANGED=1
+  done
+}
+
+write_pane_groups() {
+  local group
+  for group in "${!PANE_GROUPS[@]}"; do
+    printf '%s %s\n' "$group" "${PANE_GROUPS[$group]}"
+  done > "$1"
+}
+
+read_pane_groups() {
+  local group
+  local started
+  [ -r "$1" ] || return 0
+  while read -r group started; do
+    PANE_GROUPS[$group]="$started"
+  done < "$1"
+}
+
+signal_pane_groups() {
+  local signal="$1"
+  local group
+  for group in "${!PANE_GROUPS[@]}"; do
+    if pane_group_is_ours "$group" "${PANE_GROUPS[$group]}"; then
+      kill "-${signal}" -- "-${group}" 2>/dev/null || true
+    else
+      unset "PANE_GROUPS[$group]"
+    fi
+  done
+}
+
+kill_pane_groups() {
+  local waited=0
+  signal_pane_groups TERM
+  while [ "${#PANE_GROUPS[@]}" -gt 0 ] && [ "$waited" -lt 20 ]; do
+    sleep 0.05
+    signal_pane_groups 0
+    waited=$((waited + 1))
+  done
+  signal_pane_groups KILL
 }
 
 monitor_kms_child() {
@@ -408,9 +475,15 @@ monitor_kms_child() {
   local next_health_check=$SECONDS
 
   local waiting_logged=0
+  local -A PANE_GROUPS=()
+  local PANE_GROUPS_CHANGED=0
 
   while supervised_child_is_active "$child"; do
-    record_kms_child_groups "$child" "$groups_file"
+    track_pane_groups "$child"
+    if [ "$PANE_GROUPS_CHANGED" -eq 1 ]; then
+      write_pane_groups "${groups_file}.new"
+      mv -f "${groups_file}.new" "$groups_file"
+    fi
     if [ -e "$KMS_OUTPUT_WAIT_FILE" ]; then
       if [ "$waiting_logged" -eq 0 ]; then
         lifecycle_event "kms" "waiting-for-output" "$child" "connector=$(head -n1 "$KMS_OUTPUT_WAIT_FILE" 2>/dev/null || true)"
@@ -468,12 +541,13 @@ supervise_kms() {
         setsid "$KMS_WRAPPER" --config "$CONFIG_PATH" >>"$target" 2>&1 &
     fi
     local child=$!
+    local started_at=$SECONDS
     write_pidfile "$KMS_PIDFILE" "$child"
     lifecycle_event "kms" "process-started" "$child"
 
     local groups_file="${KMS_PIDFILE}.groups.${child}"
     local reason_file="${KMS_PIDFILE}.reason.${child}"
-    rm -f "$groups_file" "$reason_file" 2>/dev/null || true
+    rm -f "$groups_file" "${groups_file}.new" "$reason_file" 2>/dev/null || true
     monitor_kms_child "$child" "$groups_file" "$reason_file" &
     local monitor_pid=$!
     local rc=0
@@ -485,36 +559,33 @@ supervise_kms() {
     wait "$monitor_pid" 2>/dev/null || true
     rm -f "$KMS_OUTPUT_WAIT_FILE" 2>/dev/null || true
     if [ "$stopping" -ne 0 ] || [ -e "$KMS_STOP_FILE" ]; then
-      rm -f "$groups_file" "$reason_file" 2>/dev/null || true
+      rm -f "$groups_file" "${groups_file}.new" "$reason_file" 2>/dev/null || true
       lifecycle_event "kms" "supervisor-stopping" "$$" "child=${child}"
       return 0
     fi
 
-    local child_groups=""
-    child_groups="$(awk 'NF && !seen[$0]++' "$groups_file" 2>/dev/null || true)"
+    local -A PANE_GROUPS=()
+    read_pane_groups "$groups_file"
+    local cleaned_groups="${#PANE_GROUPS[@]}"
     local restart_reason=""
     restart_reason="$(cat "$reason_file" 2>/dev/null || true)"
-    rm -f "$groups_file" "$reason_file" 2>/dev/null || true
-    local group
-    for group in $child_groups; do
-      kill_process_group "$group"
-    done
+    rm -f "$groups_file" "${groups_file}.new" "$reason_file" 2>/dev/null || true
+    kill_pane_groups
     cleanup_pidfile_if_matches "$KMS_PIDFILE" "$child"
     trim_file "$target" "$LOG_MAX_BYTES"
-    local cleaned_groups
-    cleaned_groups="$(printf '%s\n' "$child_groups" | awk 'NF {count++} END {print count + 0}')"
     if [ "$rc" -eq "$RELOAD_EXIT_CODE" ]; then
       lifecycle_event "kms" "config-reload" "$child" \
         "rc=${rc} cleaned_groups=${cleaned_groups} restart_in=${RELOAD_RESTART_DELAY}s"
-      sleep "$RELOAD_RESTART_DELAY"
+      nap "$RELOAD_RESTART_DELAY"
+      [ "$((SECONDS - started_at))" -ge 1 ] || nap 2
     elif [ "$restart_reason" = "render-timeout" ]; then
       lifecycle_event "kms" "restarting-unresponsive" "$child" \
         "rc=${rc} cleaned_groups=${cleaned_groups} restart_in=${HEALTH_RESTART_DELAY}s"
-      sleep "$HEALTH_RESTART_DELAY"
+      nap "$HEALTH_RESTART_DELAY"
     else
       lifecycle_event "kms" "unexpected-exit" "$child" \
         "rc=${rc} cleaned_groups=${cleaned_groups} restart_in=${RESTART_DELAY}s"
-      sleep "$RESTART_DELAY"
+      nap "$RESTART_DELAY"
     fi
   done
   lifecycle_event "kms" "supervisor-stopped" "$$"
@@ -539,17 +610,21 @@ supervise_web() {
     lifecycle_event "web" "process-started" "$child"
 
     local next_dependency_check=$SECONDS
+    local next_log_trim=$SECONDS
     while [ "$stopping" -eq 0 ] && [ ! -e "$WEB_STOP_FILE" ] && supervised_child_is_active "$child"; do
       if [ "$WEB_RECOVERY_INTERVAL" -gt 0 ] && [ "$SECONDS" -ge "$next_dependency_check" ]; then
         next_dependency_check=$((SECONDS + WEB_RECOVERY_INTERVAL))
-        if web_preferred_python_ready && ! web_pid_uses_preferred_python "$child"; then
+        if ! web_pid_uses_preferred_python "$child" && web_preferred_python_ready; then
           lifecycle_event "web" "restarting-for-webrtc-deps" "$child" "preferred_python=${WEB_PREFERRED_PY}"
           kill "$child" 2>/dev/null || true
           break
         fi
       fi
-      sleep "$SUPERVISOR_POLL_INTERVAL"
-      trim_file "$target" "$LOG_MAX_BYTES"
+      if [ "$SECONDS" -ge "$next_log_trim" ]; then
+        next_log_trim=$((SECONDS + 10))
+        trim_file "$target" "$LOG_MAX_BYTES"
+      fi
+      nap "$SUPERVISOR_POLL_INTERVAL"
     done
     if [ "$stopping" -ne 0 ] || [ -e "$WEB_STOP_FILE" ]; then
       lifecycle_event "web" "supervisor-stopping" "$$" "child=${child}"
@@ -564,7 +639,7 @@ supervise_web() {
     cleanup_pidfile_if_matches "$WEB_PIDFILE" "$child"
     trim_file "$target" "$LOG_MAX_BYTES"
     lifecycle_event "web" "unexpected-exit" "$child" "rc=${rc} restart_in=${RESTART_DELAY}s"
-    sleep "$RESTART_DELAY"
+    nap "$RESTART_DELAY"
   done
   lifecycle_event "web" "supervisor-stopped" "$$"
 }
@@ -576,12 +651,11 @@ stop_supervisor() {
     local pid
     pid="$(cat "$pidfile" 2>/dev/null || true)"
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-    local waited=0
-    while [ "$waited" -lt 10 ] && pid_is_running "$pid"; do
-      sleep 1
-      waited=$((waited + 1))
+    local deadline=$((SECONDS + 10))
+    while [ "$SECONDS" -le "$deadline" ] && pid_is_running "$pid"; do
+      sleep 0.1
     done
-    kill -9 "$pid" 2>/dev/null || true
+    ! pid_is_running "$pid" || kill -9 "$pid" 2>/dev/null || true
   fi
   cleanup_pidfile "$pidfile"
 }
@@ -618,47 +692,19 @@ kms_pids_from_system() {
 }
 
 wait_for_kms_exit() {
-  local max_wait="${1:-20}"
-  local waited=0
-  while [ "$waited" -lt "$max_wait" ]; do
+  local deadline=$((SECONDS + ${1:-20}))
+  while [ "$SECONDS" -le "$deadline" ]; do
     if ! is_kms_running; then
       return 0
     fi
-    sleep 1
-    waited=$((waited + 1))
+    sleep 0.1
   done
   return 1
 }
 
-kms_child_group_leaders() {
-  local pid="$1"
-  [ -n "$pid" ] || return 0
-  ps -o pid=,pgid= --ppid "$pid" 2>/dev/null | awk '
-    NF >= 2 {
-      pid = $1
-      pgid = $2
-      if (pgid == "" || pgid == "0") pgid = pid
-      if (!seen[pgid]++) print pgid
-    }
-  '
-}
-
-kill_process_group() {
-  local leader="$1"
-  [ -n "$leader" ] || return 0
-  kill -- "-${leader}" 2>/dev/null || true
-  kill "$leader" 2>/dev/null || true
-  sleep 1
-  kill -9 -- "-${leader}" 2>/dev/null || true
-  kill -9 "$leader" 2>/dev/null || true
-}
-
 is_web_running() {
   local pid=""
-  if [ -f "$WEB_PIDFILE" ]; then
-    pid="$(cat "$WEB_PIDFILE" 2>/dev/null || true)"
-  fi
-  if pid_is_running "$pid"; then
+  if pidfile_process_running "$WEB_PIDFILE" "--port ${WEB_PORT}"; then
     return 0
   fi
   pid="$(web_pid_from_system)"
@@ -742,27 +788,21 @@ start_kms() {
 stop_kms() {
   local pids=""
   local pid=""
-  local child_groups=""
+  local -A PANE_GROUPS=()
+  local PANE_GROUPS_CHANGED=0
   touch "$KMS_STOP_FILE"
   stop_supervisor "$KMS_SUPERVISOR_PIDFILE" "supervise-kms"
   pids="$(kms_pids_from_system)"
   if [ -n "$pids" ]; then
     for pid in $pids; do
-      local new_groups=""
-      new_groups="$(kms_child_group_leaders "$pid" || true)"
-      if [ -n "$new_groups" ]; then
-        child_groups="$(printf '%s\n%s\n' "$child_groups" "$new_groups" | awk 'NF && !seen[$0]++')"
-      fi
+      track_pane_groups "$pid"
       kill "$pid" 2>/dev/null || true
     done
-    for _ in 1 2 3 4 5; do
+    local deadline=$((SECONDS + 5))
+    while [ "$SECONDS" -le "$deadline" ]; do
       local any_running="false"
       for pid in $pids; do
-        local new_groups=""
-        new_groups="$(kms_child_group_leaders "$pid" || true)"
-        if [ -n "$new_groups" ]; then
-          child_groups="$(printf '%s\n%s\n' "$child_groups" "$new_groups" | awk 'NF && !seen[$0]++')"
-        fi
+        track_pane_groups "$pid"
         if pid_is_running "$pid"; then
           any_running="true"
         fi
@@ -770,7 +810,7 @@ stop_kms() {
       if [ "$any_running" = "false" ]; then
         break
       fi
-      sleep 1
+      sleep 0.1
     done
     for pid in $pids; do
       if pid_is_running "$pid"; then
@@ -778,9 +818,7 @@ stop_kms() {
       fi
     done
     wait_for_kms_exit 20 || true
-    for leader in $child_groups; do
-      kill_process_group "$leader"
-    done
+    kill_pane_groups
   fi
   cleanup_pidfile "$KMS_PIDFILE"
   lifecycle_event "kms" "stopped" "$$"
@@ -798,15 +836,14 @@ start_web() {
   rm -f "$WEB_STOP_FILE" 2>/dev/null || true
   launch_detached "$SELF" supervise-web >/dev/null 2>&1
   write_pidfile "$WEB_SUPERVISOR_PIDFILE" "$!"
-  local waited=0
-  while [ "$waited" -lt 10 ]; do
+  local deadline=$((SECONDS + 10))
+  while [ "$SECONDS" -le "$deadline" ]; do
     if is_web_running &&
        curl -fsS --max-time 2 "http://${WEB_HOST}:${WEB_PORT}/api/health" >/dev/null 2>&1; then
       lifecycle_event "web" "startup-healthy" "$(cat "$WEB_PIDFILE" 2>/dev/null || true)"
       return 0
     fi
-    sleep 1
-    waited=$((waited + 1))
+    sleep 0.1
   done
   lifecycle_event "web" "startup-unhealthy" "$(cat "$WEB_PIDFILE" 2>/dev/null || true)"
   return 1
@@ -819,7 +856,11 @@ stop_web() {
   if is_web_running; then
     pid="$(cat "$WEB_PIDFILE" 2>/dev/null || true)"
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-    sleep 2
+    local waited=0
+    while [ "$waited" -lt 20 ] && pid_is_running "$pid"; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
   fi
   pid="$(web_pid_from_system)"
   [ -n "$pid" ] && kill "$pid" 2>/dev/null || true

@@ -62,6 +62,7 @@ void display_pick_connector_mode(drm_ctx *d, const options_t *opt, bool debug, c
 bool display_connector_monitor_name(int fd, uint32_t conn_id, char out[EDID_MONITOR_NAME_MAX]);
 void display_gbm_init(gbm_ctx *g, int drm_fd, int w, int h, bool debug);
 void display_egl_init(egl_ctx *e, gbm_ctx *g, bool debug);
+void display_wait_for_master(int fd, const volatile sig_atomic_t *stop_flag);
 void display_drm_set_mode(drm_ctx *d, gbm_ctx *g);
 void display_page_flip(drm_ctx *d, gbm_ctx *g);
 void display_on_page_flip(int fd, unsigned int sequence, unsigned int tv_sec, unsigned int tv_usec, void *user_data);
