@@ -152,9 +152,8 @@ static bool options_parse_legacy_roles_string(const char *s, int *roles, int rol
 }
 
 static char options_role_char(int role, int role_count) {
-    (void)role_count;
+    if (role_count <= 10 && role >= 0 && role <= 9) return (char)('0' + role);
     if (role >= 0 && role < 26) return (char)('A' + role);
-    if (role >= 0 && role <= 9) return (char)('0' + role);
     return '?';
 }
 
@@ -204,10 +203,10 @@ static int options_first_cmd_pane(const options_t *opt) {
 
 static void options_sync_pane_cmds(options_t *opt) {
     int first_cmd_pane = options_first_cmd_pane(opt);
-    if (opt->pane_cap > first_cmd_pane + 0) opt->pane_cmds[first_cmd_pane + 0] = opt->pane_a_cmd;
-    if (opt->pane_cap > first_cmd_pane + 1) opt->pane_cmds[first_cmd_pane + 1] = opt->pane_b_cmd;
-    if (opt->pane_cap > first_cmd_pane + 2) opt->pane_cmds[first_cmd_pane + 2] = opt->pane_c_cmd;
-    if (opt->pane_cap > first_cmd_pane + 3) opt->pane_cmds[first_cmd_pane + 3] = opt->pane_d_cmd;
+    if (opt->pane_a_cmd && opt->pane_cap > first_cmd_pane + 0) opt->pane_cmds[first_cmd_pane + 0] = opt->pane_a_cmd;
+    if (opt->pane_b_cmd && opt->pane_cap > first_cmd_pane + 1) opt->pane_cmds[first_cmd_pane + 1] = opt->pane_b_cmd;
+    if (opt->pane_c_cmd && opt->pane_cap > first_cmd_pane + 2) opt->pane_cmds[first_cmd_pane + 2] = opt->pane_c_cmd;
+    if (opt->pane_d_cmd && opt->pane_cap > first_cmd_pane + 3) opt->pane_cmds[first_cmd_pane + 3] = opt->pane_d_cmd;
 }
 
 static bool options_split_tree_roles_in_range(const char *spec, int role_count) {
@@ -250,12 +249,15 @@ static void options_promote_legacy_panes(options_t *opt) {
     opt->pane_media[0] = (pane_media_config){ .video_rotate = -1 };
 }
 
-static bool options_roles_string_has_legacy_hint(const char *roles) {
-    if (!roles) return false;
+static bool options_roles_string_has_legacy_hint(const char *roles, int pane_count) {
+    if (!roles || pane_count < 1) return false;
+    size_t count = 0;
+    bool has_legacy_letter = false;
     for (const char *p = roles; *p; ++p) {
-        if (strchr("CcAaBbDdEe", *p)) return true;
+        if (isalnum((unsigned char)*p)) count++;
+        if (strchr("CcAaBbDdEe", *p)) has_legacy_letter = true;
     }
-    return false;
+    return has_legacy_letter && count == (size_t)(pane_count + 1);
 }
 
 static bool options_pane_media_has_payload(const pane_media_config *pane_media) {
@@ -328,7 +330,7 @@ static bool options_split_tree_has_legacy_shape(const char *spec, int pane_count
 
 static bool options_should_infer_legacy_pane_model(const options_t *opt, const char *roles_arg) {
     bool root_media_present = options_root_media_present(opt);
-    bool legacy_hint = options_roles_string_has_legacy_hint(roles_arg);
+    bool legacy_hint = options_roles_string_has_legacy_hint(roles_arg, opt ? opt->pane_count : 0);
     bool split_tree_legacy_hint =
         !root_media_present &&
         !legacy_hint &&
@@ -514,7 +516,7 @@ static void print_usage(const char *exe) {
         "  --font-size PX          Terminal font pixel size (default 18).\n"
         "  --font FILE             Terminal font file (TTF/OTF/BDF/PCF). Default: fontconfig monospace.\n"
         "                          Bitmap fonts scale by whole multiples of their native cell height.\n"
-        "  --right-frac PCT        Right column width percentage (default 33).\n"
+        "  --right-frac PCT        Right column width percentage (default 50).\n"
         "  --video-frac PCT        Override: video width percentage.\n"
         "  --pane-split PCT        Top row height percentage for split layouts (default 50).\n"
         "  --pane-count N          Number of terminal panes to create (default %d).\n"
@@ -541,7 +543,7 @@ static void print_usage(const char *exe) {
         "  --split-tree SPEC        Explicit split-tree layout override.\n"
         "  --layout M              stack | row | 2x1 | 1x2 | 2over1 | 1over2 | overlay\n"
         "  --roles ORDER           Pane order, using pane indices or letters like ABCD.\n"
-        "  --fs-cycle-sec SEC      Fullscreen cycle interval for 'c' key.\n\n"
+        "  --fs-cycle-sec SEC      Fullscreen cycle interval in seconds (default 5).\n\n"
         "  --transition-ms MS      Fade displays during startup and config reload (0 disables).\n\n"
         "Display/KMS:\n"
         "  --atomic                Use DRM atomic modesetting (experimental; falls back on failure).\n"
@@ -598,9 +600,10 @@ int options_parse_cli(options_t *opt, int argc, char **argv, int *debug) {
     }
     const char *cfg = NULL;
     for (int i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "--config") && i + 1 < argc) {
-            cfg = argv[i + 1];
-            break;
+        if (!strcmp(argv[i], "--no-config")) {
+            opt->no_config = true;
+        } else if (!strcmp(argv[i], "--config") && i + 1 < argc) {
+            cfg = argv[++i];
         }
     }
     if (!cfg) {
@@ -923,7 +926,6 @@ int options_parse_cli(options_t *opt, int argc, char **argv, int *debug) {
         }
     }
 
-    if (opt->playlist_ext) parse_playlist_ext(opt, opt->playlist_ext);
     if (!opt->loop_playlist && (opt->playlist_path || opt->playlist_ext || opt->playlist_fifo)) opt->loop_playlist = true;
     if (!opt->playlist_path && !opt->playlist_ext && !opt->playlist_fifo) {
         if (opt->video_count == 1 && !opt->loop_file && !opt->loop_flag) opt->loop_flag = true;
@@ -1008,6 +1010,7 @@ void save_config(const options_t *opt, const char *path) {
         perror("save-config");
         return;
     }
+    fprintf(f, "--pane-model unified\n");
     if (opt->connector_opt) save_config_quoted(f, "--connector", opt->connector_opt);
     if (opt->mode_w || opt->mode_h) fprintf(f, "--mode %dx%d@%d\n", opt->mode_w, opt->mode_h, opt->mode_hz);
     if (opt->rotation) fprintf(f, "--rotate %d\n", (int)opt->rotation);
@@ -1017,12 +1020,21 @@ void save_config(const options_t *opt, const char *path) {
     fprintf(f, "--layout %s\n", lay_str);
     if (opt->split_tree_spec && *opt->split_tree_spec) save_config_quoted(f, "--split-tree", opt->split_tree_spec);
     if (opt->video_frac_pct) fprintf(f, "--video-frac %d\n", opt->video_frac_pct);
-    else if (opt->right_frac_pct) fprintf(f, "--right-frac %d\n", opt->right_frac_pct);
+    if (opt->right_frac_pct) fprintf(f, "--right-frac %d\n", opt->right_frac_pct);
     if (opt->pane_split_pct) fprintf(f, "--pane-split %d\n", opt->pane_split_pct);
     if (opt->roles_set) {
         int role_count = options_role_count(opt);
         fprintf(f, "--roles ");
-        for (int i = 0; i < role_count; ++i) fputc(options_role_char(opt->roles[i], role_count), f);
+        for (int slot = 0; slot < role_count; ++slot) {
+            int found_role = slot;
+            for (int role = 0; role < role_count; ++role) {
+                if (opt->roles[role] == slot) {
+                    found_role = role;
+                    break;
+                }
+            }
+            fputc(options_role_char(found_role, role_count), f);
+        }
         fputc('\n', f);
     }
     if (opt->fs_cycle_sec) fprintf(f, "--fs-cycle-sec %d\n", opt->fs_cycle_sec);
@@ -1055,7 +1067,17 @@ void save_config(const options_t *opt, const char *path) {
         fprintf(f, "--visibility-mode %s\n", visibility_mode_name(opt->visibility_mode));
     }
     if (opt->no_video) fprintf(f, "--no-video\n");
+    if (opt->no_panes) fprintf(f, "--no-panes\n");
+    if (opt->smooth) fprintf(f, "--smooth\n");
+    if (opt->loop_file) fprintf(f, "--loop-file\n");
+    else if (opt->loop_flag) fprintf(f, "--loop\n");
+    if (opt->loop_playlist) fprintf(f, "--loop-playlist\n");
     if (opt->shuffle) fprintf(f, "--shuffle\n");
+    if (opt->atomic_nonblock) fprintf(f, "--atomic-nonblock\n");
+    else if (opt->use_atomic) fprintf(f, "--atomic\n");
+    if (opt->gl_finish) fprintf(f, "--gl-finish\n");
+    if (opt->video_rotate != 0) fprintf(f, "--video-rotate %d\n", opt->video_rotate);
+    if (opt->panscan) save_config_quoted(f, "--panscan", opt->panscan);
     for (int i = 0; i < opt->n_mpv_opts; i++) save_config_quoted(f, "--mpv-opt", opt->mpv_opts[i]);
     if (opt->playlist_path) save_config_quoted(f, "--playlist", opt->playlist_path);
     if (opt->playlist_ext) save_config_quoted(f, "--playlist-extended", opt->playlist_ext);

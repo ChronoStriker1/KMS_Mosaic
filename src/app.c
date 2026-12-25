@@ -651,6 +651,11 @@ static void app_prime_display(const options_t *opt, drm_ctx *d, gbm_ctx *g, egl_
     render_gl_ensure_rt(rg, scene->logical_w, scene->logical_h);
 }
 
+static int app_effective_right_frac(const options_t *opt) {
+    if (!opt) return 0;
+    return opt->video_frac_pct > 0 ? 100 - opt->video_frac_pct : opt->right_frac_pct;
+}
+
 static void app_init_scene(const options_t *opt, bool use_mpv, pane_runtime *panes, ui_state *ui, app_scene *scene,
                            bool debug) {
     for (int i = 0; i < KMS_MOSAIC_SLOT_PANE_BASE + scene->pane_count; ++i) scene->slot_layouts[i] = (pane_layout){0};
@@ -660,7 +665,7 @@ static void app_init_scene(const options_t *opt, bool use_mpv, pane_runtime *pan
 
     mosaic_layout initial_layout = {0};
     if (!mosaic_layout_init(&initial_layout, KMS_MOSAIC_SLOT_PANE_BASE + scene->pane_count)) app_die("mosaic_layout_init");
-    compute_mosaic_layout(scene->screen_w, scene->screen_h, opt->layout_mode, opt->right_frac_pct,
+    compute_mosaic_layout(scene->screen_w, scene->screen_h, opt->layout_mode, app_effective_right_frac(opt),
                           opt->pane_split_pct, scene->pane_count, opt->split_tree_spec,
                           opt->rotation, ui->perm, opt->visibility_mode, opt->pane_media, ui->overlay_swap,
                           ui->fullscreen, ui->fs_pane, &initial_layout);
@@ -777,8 +782,9 @@ static bool app_update_layout(const options_t *opt, ui_state *ui, pane_runtime *
     }
 
     int layout_changed = 0;
+    int effective_right_frac = app_effective_right_frac(opt);
     if (ui->last_layout_mode != opt->layout_mode) { layout_changed = 1; ui->last_layout_mode = opt->layout_mode; }
-    if (ui->last_right_frac_pct != opt->right_frac_pct) { layout_changed = 1; ui->last_right_frac_pct = opt->right_frac_pct; }
+    if (ui->last_right_frac_pct != effective_right_frac) { layout_changed = 1; ui->last_right_frac_pct = effective_right_frac; }
     if (ui->last_pane_split_pct != opt->pane_split_pct) { layout_changed = 1; ui->last_pane_split_pct = opt->pane_split_pct; }
     for (int i = 0; i < KMS_MOSAIC_SLOT_PANE_BASE + opt->pane_count; ++i) {
         if (ui->last_perm[i] != ui->perm[i]) {
@@ -802,7 +808,7 @@ static bool app_update_layout(const options_t *opt, ui_state *ui, pane_runtime *
         .role_layouts = scene->slot_layouts,
         .role_count = KMS_MOSAIC_SLOT_PANE_BASE + scene->pane_count,
     };
-    compute_mosaic_layout(scene->screen_w, scene->screen_h, opt->layout_mode, opt->right_frac_pct,
+    compute_mosaic_layout(scene->screen_w, scene->screen_h, opt->layout_mode, effective_right_frac,
                           opt->pane_split_pct, scene->pane_count, opt->split_tree_spec,
                           opt->rotation, ui->perm, opt->visibility_mode, opt->pane_media, ui->overlay_swap,
                           ui->fullscreen, ui->fs_pane, &active_layout);
