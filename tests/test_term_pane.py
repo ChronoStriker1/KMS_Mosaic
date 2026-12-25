@@ -148,6 +148,39 @@ PROBE = """
                 ++polls;
             }
             printf("polls=%d\\n", polls);
+        } else if (strcmp(argv[1], "pixels") == 0) {
+            if (argc > 5 && argv[5][0]) term_pane_set_font_path(argv[5]);
+            term_pane_destroy(tp);
+            if (!term_measure_cell(18, &cw, &ch)) return 2;
+            layout = (pane_layout){.w = cols * cw, .h = rows * ch};
+            tp = term_pane_create_cmd(&layout, 18, argv[4]);
+            if (!poll_until(tp, rows - 1, '$', 4.0)) return 4;
+            term_pane_force_rebuild(tp);
+            printf("cell=%d %d\\n", tp->font.tf.cell_w, tp->font.tf.cell_h);
+            int max_cells = atoi(argv[6]);
+            for (int c = 0; c < max_cells; ++c) {
+                int x0 = c * tp->font.tf.cell_w;
+                int x1 = x0 + tp->font.tf.cell_w;
+                int y0 = 0;
+                int y1 = tp->font.tf.cell_h;
+                int cxm = (x0 + x1) / 2;
+                int cym = (y0 + y1) / 2;
+                int left = 0, right = 0, top = 0, bottom = 0, any_fg = 0;
+                unsigned char *bg = tp->surface.pixels + (size_t)(y0 * tp->surface.tex_w + x0) * 4;
+                for (int y = y0; y < y1; ++y) {
+                    for (int x = x0; x < x1; ++x) {
+                        unsigned char *p = tp->surface.pixels + (size_t)(y * tp->surface.tex_w + x) * 4;
+                        if (p[0] == bg[0] && p[1] == bg[1] && p[2] == bg[2]) continue;
+                        any_fg = 1;
+                        if (x < cxm - 1 && y >= cym - 1 && y <= cym + 1) left = 1;
+                        if (x > cxm + 1 && y >= cym - 1 && y <= cym + 1) right = 1;
+                        if (y < cym - 1 && x >= cxm - 1 && x <= cxm + 1) top = 1;
+                        if (y > cym + 1 && x >= cxm - 1 && x <= cxm + 1) bottom = 1;
+                    }
+                }
+                printf("c%d bg=%d,%d,%d fg=%d arms=%d%d%d%d\\n",
+                       c, bg[0], bg[1], bg[2], any_fg, left, right, top, bottom);
+            }
         } else {
             if (strcmp(argv[1], "resize") == 0) {
                 if (!readable(tp, 5000)) return 3;
@@ -277,6 +310,35 @@ class TermPaneTests(unittest.TestCase):
         out = self.run_probe("screen", 80, 24, f"stty -opost; cat {source}; sleep 30")
         rows = [[c for c in line.split() if c != "0"] for line in out.splitlines()]
         self.assertEqual(rows, [["61"] + ["2500"] * 40] * 23 + [["24"]])
+
+    def test_scalable_box_drawing_corners_and_tees_point_inward(self) -> None:
+        chars = "┌┐└┘┬┴├┤╭╮╰╯╔╗╚╝"
+        expected_arms = [
+            "0101", "1001", "0110", "1010",
+            "1101", "1110", "0111", "1011",
+            "0101", "1001", "0110", "1010",
+            "0101", "1001", "0110", "1010",
+        ]
+        source = self.tmp / "box.txt"
+        source.write_text(chars + "\033[5;1H$", encoding="utf-8")
+        out = self.run_probe("pixels", 40, 5, f"cat {source}; sleep 30", "", str(len(chars)))
+        arms = [line.split("arms=")[1] for line in out.splitlines()[1:]]
+        self.assertEqual(arms, expected_arms)
+
+    def test_truecolor_and_reverse_video_cells_keep_exact_rgb(self) -> None:
+        cmd = "printf '\\033[48;2;12;34;56m \\033[38;2;10;20;30;48;2;200;210;220;7m \\033[0m\\033[5;1H$'; sleep 30"
+        out = self.run_probe("pixels", 40, 5, cmd, "", "2")
+        lines = out.splitlines()[1:]
+        self.assertIn("bg=12,34,56", lines[0])
+        self.assertIn("bg=10,20,30", lines[1])
+
+    def test_wide_character_continuation_cell_draws_no_missing_glyph_box(self) -> None:
+        tiny5 = REPO_ROOT / "fonts" / "Tiny5Mono.bdf"
+        source = self.tmp / "wide.txt"
+        source.write_text("\033[38;2;255;0;0;48;2;0;0;0m中\033[0m\033[5;1H$", encoding="utf-8")
+        out = self.run_probe("pixels", 40, 5, f"cat {source}; sleep 30", str(tiny5), "2")
+        lines = out.splitlines()[1:]
+        self.assertIn("bg=0,0,0 fg=0", lines[1])
 
 
 if __name__ == "__main__":

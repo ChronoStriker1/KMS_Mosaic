@@ -120,6 +120,20 @@ class TermFontTests(unittest.TestCase):
         self.assertEqual(cell_h, 20)
         self.assertGreater(cell_w, 0)
 
+    def test_scalable_glyphs_use_bearing_without_double_centering(self) -> None:
+        metrics, rows = self._probe("/nonexistent/font.bdf", 18, ord("."), 0x258C)
+        scale, cell_w, cell_h, _ = metrics
+        self.assertEqual(scale, 0)
+        dot_rows = rows[:cell_h]
+        block_rows = rows[cell_h:]
+        dot_xs = [x for row in dot_rows for x, ch in enumerate(row) if ch == "#"]
+        block_xs = [x for row in block_rows for x, ch in enumerate(row) if ch == "#"]
+        self.assertTrue(dot_xs)
+        self.assertTrue(block_xs)
+        dot_center = (min(dot_xs) + max(dot_xs)) / 2.0
+        self.assertLessEqual(abs(dot_center - (cell_w - 1) / 2.0), 1.5, dot_rows)
+        self.assertEqual(min(block_xs), 0, block_rows)
+
 
 if __name__ == "__main__":
     unittest.main()
