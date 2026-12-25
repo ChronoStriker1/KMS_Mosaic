@@ -224,6 +224,7 @@ static void media_apply_option_list(media_ctx *m, const char *const *opts, int c
 static void media_apply_options(media_ctx *m, const options_t *opt, const pane_media_config *pane_media,
                                 const media_decode_device *decode) {
     mpv_set_option_string(m->mpv, "gpu-hwdec-interop", "vaapi");
+    mpv_set_option_string(m->mpv, "video-timing-offset", "0");
     if (decode->path) mpv_set_option_string(m->mpv, "vaapi-device", decode->path);
     bool user_set_hwdec = false;
     bool user_set_vsync = false;
