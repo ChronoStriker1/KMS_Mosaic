@@ -73,8 +73,23 @@ class LiveBackendTests(unittest.TestCase):
         self.port = free_port()
         self.cfg = self.tmp / "kms.mosaic.cfg"
         self.write_cfg()
+        self.csrf_token = "TEST_CSRF_TOKEN_0123456789ABCDEF"
+        self.var_ini = self.bin / "var.ini"
+        self.var_ini.write_text(f'NAME="Tower"\ncsrf_token="{self.csrf_token}"\n', encoding="utf-8")
+        self.service_log = self.bin / "service.log"
+        self.service_log.touch()
+        self.write_script(
+            "kms_mosaic-service",
+            f'#!/bin/bash\necho "$1" >> {self.service_log}\n'
+            'if [ "$1" = "status" ]; then echo \'{"kms_running":true,"web_running":true}\'; fi\n',
+        )
         actions = (PACKAGE / "emhttp" / "plugins" / "kms.mosaic" / "include" / "actions.php").read_text(encoding="utf-8")
         actions = actions.replace('"/boot/config/plugins/{$plugin}/{$plugin}.cfg"', f'"{self.cfg}"')
+        actions = actions.replace("'/var/local/emhttp/var.ini'", f"'{self.var_ini}'")
+        actions = actions.replace(
+            '"/usr/local/emhttp/plugins/{$plugin}/scripts/kms_mosaic-service"',
+            f'"{self.bin / "kms_mosaic-service"}"',
+        )
         actions = actions.replace("/usr/local/bin", str(self.bin))
         (self.tmp / "actions.php").write_text(actions, encoding="utf-8")
         self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "PHP_CLI_SERVER_WORKERS": "4"}
@@ -123,12 +138,23 @@ class LiveBackendTests(unittest.TestCase):
             self.port,
         )
 
-    def call(self, action, payload=None):
-        body = None if payload is None else urllib.parse.urlencode({"payload": payload}).encode()
+    def call(self, action, payload=None, csrf_token=None):
+        token = self.csrf_token if csrf_token is None else csrf_token
+        body = None if payload is None else urllib.parse.urlencode({"payload": payload, "csrf_token": token}).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         url = f"http://127.0.0.1:{self.php_port}/actions.php?action={action}"
         try:
             with opener.open(url, body, timeout=90) as response:
+                return response.status, response.headers["Content-Type"], response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers["Content-Type"], error.read()
+
+    def request_raw(self, query="", form=None):
+        body = None if form is None else urllib.parse.urlencode(form).encode()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = f"http://127.0.0.1:{self.php_port}/actions.php" + (f"?{query}" if query else "")
+        try:
+            with opener.open(url, body, timeout=30) as response:
                 return response.status, response.headers["Content-Type"], response.read()
         except urllib.error.HTTPError as error:
             return error.code, error.headers["Content-Type"], error.read()
@@ -286,6 +312,63 @@ class LiveBackendTests(unittest.TestCase):
         self.assertEqual([json.loads(result[2])["raw_config"] for result in results], [texts[n % 2] for n in range(12)])
         self.assertIn(self.config.read_text(encoding="utf-8"), texts)
         self.assert_nothing_left_behind()
+
+    def test_state_changing_actions_reject_get_and_invalid_csrf_and_accept_valid_post(self):
+        before_cfg = self.cfg.read_text(encoding="utf-8")
+
+        for query in (
+            "action=save&CONFIG_PATH=$(touch+/tmp/pwned)",
+            "action=start",
+            "action=stop",
+            "action=restart",
+            "action=backend_config",
+            "action=backend_raw_config",
+            "action=backend_webrtc_offer",
+        ):
+            status, _, _ = self.request_raw(query=query)
+            self.assertEqual(status, 405, query)
+
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), before_cfg)
+        self.assertEqual(self.service_log.read_text(encoding="utf-8"), "")
+
+        for form in (
+            {"action": "save", "CONFIG_PATH": "/tmp/evil.conf"},
+            {"action": "save", "CONFIG_PATH": "/tmp/evil.conf", "csrf_token": "wrong"},
+            {"action": "start", "csrf_token": "wrong"},
+            {"action": "stop", "csrf_token": ""},
+            {"action": "restart"},
+        ):
+            status, _, _ = self.request_raw(form=form)
+            self.assertEqual(status, 403, form)
+
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"), before_cfg)
+        self.assertEqual(self.service_log.read_text(encoding="utf-8"), "")
+
+        status, _, body = self.request_raw(
+            form={
+                "action": "save",
+                "csrf_token": self.csrf_token,
+                "SERVICE": "disable",
+                "WEB_SERVICE": "enable",
+                "WEB_PORT": str(self.port),
+                "CONFIG_PATH": str(self.config),
+            }
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"kms_running": True, "web_running": True})
+        self.assertIn('SERVICE="disable"', self.cfg.read_text(encoding="utf-8"))
+        self.assertIn(f'CONFIG_PATH="{self.config}"', self.cfg.read_text(encoding="utf-8"))
+
+        for action in ("start", "stop", "restart"):
+            status, _, body = self.request_raw(form={"action": action, "csrf_token": self.csrf_token})
+            self.assertEqual(status, 200, body)
+
+        status, _, body = self.request_raw(query="action=status")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(
+            self.service_log.read_text(encoding="utf-8").splitlines(),
+            ["restart", "status", "start", "status", "stop", "status", "restart", "status", "status"],
+        )
 
 
 if __name__ == "__main__":

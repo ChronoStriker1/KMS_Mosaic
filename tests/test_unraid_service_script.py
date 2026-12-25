@@ -576,6 +576,85 @@ class UnraidServiceScriptTests(unittest.TestCase):
         self.assertNotIn('DDC_STARTUP=', manifest)
         self.assertIn("sed -i '/^DDC_/d' /boot/config/plugins/kms.mosaic/kms.mosaic.cfg", manifest)
 
+    def test_service_and_started_event_parse_cfg_without_executing_commands(self) -> None:
+        tmp = self.make_temp_dir()
+        marker_service = tmp / "pwned_service"
+        marker_line = tmp / "pwned_line"
+        marker_started = tmp / "pwned_started"
+        cfg = tmp / "kms.mosaic.cfg"
+        cfg.write_text(
+            'SERVICE="enable"\n'
+            'WEB_SERVICE="disable"\n'
+            'WEB_PORT="9999"\n'
+            f'CONFIG_PATH="/tmp/$(touch {marker_service})/kms \\"quoted\\".conf"\n'
+            'LOG_ENABLE="enable"\n'
+            'KMS_ARGS="--atomic-nonblock"\n'
+            f'$(touch {marker_line})\n'
+            'UNRELATED="ignored"\n',
+            encoding="utf-8",
+        )
+        env = self.service_env(tmp, "#!/bin/bash\n", KMS_MOSAIC_CFG=str(cfg))
+        result = self.run_service_functions(
+            env,
+            'printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" "$SERVICE" "$WEB_SERVICE" "$WEB_PORT" "$CONFIG_PATH" "$LOG_ENABLE" "$KMS_ARGS"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker_service.exists())
+        self.assertFalse(marker_line.exists())
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "enable",
+                "disable",
+                "9999",
+                f'/tmp/$(touch {marker_service})/kms "quoted".conf',
+                "enable",
+                "--atomic-nonblock",
+            ],
+        )
+
+        started_script = (
+            ROOT
+            / "unraid-plugin"
+            / "package-root"
+            / "usr"
+            / "local"
+            / "emhttp"
+            / "plugins"
+            / "kms.mosaic"
+            / "event"
+            / "started"
+        )
+        started_copy = tmp / "started"
+        started_copy.write_text(
+            started_script.read_text(encoding="utf-8")
+            .replace("/boot/config/plugins/kms.mosaic/kms.mosaic.cfg", str(cfg))
+            .replace(
+                "/usr/local/emhttp/plugins/kms.mosaic/scripts/kms_mosaic-service",
+                str(tmp / "fake-service"),
+            ),
+            encoding="utf-8",
+        )
+        started_copy.chmod(0o755)
+        fake_service = tmp / "fake-service"
+        fake_service.write_text(f"#!/bin/bash\necho \"$@\" >> {tmp / 'started.calls'}\n", encoding="utf-8")
+        fake_service.chmod(0o755)
+        cfg.write_text(
+            'SERVICE="disable"\n'
+            'WEB_SERVICE="enable"\n'
+            f'CONFIG_PATH="$(touch {marker_started})"\n',
+            encoding="utf-8",
+        )
+        started_result = subprocess.run(
+            ["bash", str(started_copy)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(started_result.returncode, 0, started_result.stderr)
+        self.assertFalse(marker_started.exists())
+        self.assertEqual((tmp / "started.calls").read_text(encoding="utf-8").strip(), "start")
+
 
 if __name__ == "__main__":
     unittest.main()
