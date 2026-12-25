@@ -62,6 +62,9 @@ class AppDescriptorTests(unittest.TestCase):
                 static int renders;
                 static int mpv_updates;
                 static int pane0_enabled;
+                static int picked_connector;
+                static int tty_opens;
+                static drmModeRes no_connectors;
                 static void (*saved_wakeup_cb)(void *);
                 static void *saved_wakeup_ctx;
                 static mpv_render_update_fn saved_update_cb;
@@ -116,10 +119,15 @@ class AppDescriptorTests(unittest.TestCase):
                     return EGL_TRUE;
                 }
 
+                drmModeRes *drmModeGetResources(int fd) {
+                    (void)fd;
+                    return &no_connectors;
+                }
+
                 void display_pick_connector_mode(drm_ctx *d, const options_t *opt, bool debug,
                                                  const volatile sig_atomic_t *stop) {
-                    static drmModeRes no_connectors;
                     (void)opt, (void)debug, (void)stop;
+                    picked_connector++;
                     d->res = &no_connectors;
                 }
 
@@ -131,7 +139,10 @@ class AppDescriptorTests(unittest.TestCase):
                 }
 
                 int open(const char *path, int flags, ...) {
-                    if (strncmp(path, "/dev/tty", 8) == 0) return -1;
+                    if (strncmp(path, "/dev/tty", 8) == 0) {
+                        tty_opens++;
+                        return -1;
+                    }
                     return (int)syscall(SYS_openat, AT_FDCWD, path, flags, 0600);
                 }
 
@@ -162,8 +173,8 @@ class AppDescriptorTests(unittest.TestCase):
                     char left[256];
                     int rc = app_run(argc, argv, &debug, &stop_flag);
                     ssize_t n = read(0, left, sizeof(left) - 1);
-                    printf("polls=%d\\npolled_fd0=%d\\nrenders=%d\\nmpv_updates=%d\\npane0_enabled=%d\\n",
-                           polls, polled_fd0, renders, mpv_updates, pane0_enabled);
+                    printf("polls=%d\\npolled_fd0=%d\\nrenders=%d\\nmpv_updates=%d\\npane0_enabled=%d\\npicked_connector=%d\\ntty_opens=%d\\n",
+                           polls, polled_fd0, renders, mpv_updates, pane0_enabled, picked_connector, tty_opens);
                     printf("stdin=%.*s", n > 0 ? (int)n : 0, left);
                     return rc;
                 }
@@ -237,7 +248,17 @@ class AppDescriptorTests(unittest.TestCase):
         self.assert_stdin_untouched(output)
 
     def test_listing_connectors_leaves_stdin_alone(self) -> None:
-        self.assert_stdin_untouched(self.run_app("--list-connectors"))
+        output = self.run_app("--connector", "monitor:MISSING", "--list-connectors")
+        self.assertIn("picked_connector=0", output)
+        self.assertIn("tty_opens=0", output)
+        self.assert_stdin_untouched(output)
+
+    def test_invalid_options_exit_nonzero_while_help_exits_zero(self) -> None:
+        env = {**os.environ, "KMS_MOSAIC_CONTROL_REQUEST": f"{self._tmp.name}/control.request"}
+        bad = subprocess.run([str(self.binary), "--no-config", "--pane-count", "100"], capture_output=True, text=True, timeout=10, env=env)
+        self.assertNotEqual(bad.returncode, 0)
+        help_res = subprocess.run([str(self.binary), "--no-config", "--help"], capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(help_res.returncode, 0)
 
 
 if __name__ == "__main__":

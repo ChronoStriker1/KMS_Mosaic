@@ -346,7 +346,7 @@ static void media_queue_line(media_ctx *m, const char *line) {
     }
     char *bar = strchr(p, '|');
     if (!bar) {
-        media_queue_loadfile(m, p, "append", NULL);
+        media_queue_loadfile(m, p, "append-play", NULL);
     } else {
         *bar = '\0';
         mpv_node options = media_list_node(MPV_FORMAT_NODE_MAP);
@@ -357,7 +357,7 @@ static void media_queue_line(media_ctx *m, const char *line) {
             *eq = '\0';
             media_node_put(&options, trim(kv), media_string_node(trim(eq + 1)));
         }
-        media_queue_loadfile(m, p, "append", &options);
+        media_queue_loadfile(m, p, "append-play", &options);
     }
     free(dup);
 }
@@ -482,7 +482,8 @@ void media_handle_wakeup(media_ctx *m, bool debug, int *mpv_needs_render) {
 }
 
 void media_handle_playlist_fifo(media_ctx *m, char *pfifo_buf, int *pfifo_len) {
-    ssize_t r = read(m->playlist_fifo_fd, pfifo_buf + *pfifo_len, 1024 - *pfifo_len - 1);
+    if (*pfifo_len >= 1023) *pfifo_len = 0;
+    ssize_t r = read(m->playlist_fifo_fd, pfifo_buf + *pfifo_len, (size_t)(1024 - *pfifo_len - 1));
     if (r > 0) {
         *pfifo_len += (int)r;
         pfifo_buf[*pfifo_len] = '\0';
@@ -495,7 +496,11 @@ void media_handle_playlist_fifo(media_ctx *m, char *pfifo_buf, int *pfifo_len) {
         }
         media_send_queued(m);
         *pfifo_len = (int)(pfifo_buf + *pfifo_len - start);
-        memmove(pfifo_buf, start, (size_t)*pfifo_len);
+        if (*pfifo_len >= 1023) {
+            *pfifo_len = 0;
+        } else {
+            memmove(pfifo_buf, start, (size_t)*pfifo_len);
+        }
     } else if (r == 0) {
         close(m->playlist_fifo_fd);
         if (m->playlist_fifo_path) {

@@ -213,6 +213,31 @@ class KmsMosaicWebHtmlTests(unittest.TestCase):
         self.assertIn("content-visibility: auto;", rule)
         self.assertIn("contain-intrinsic-size: auto 112px;", rule)
 
+    def test_plugin_page_surfaces_editor_status_and_load_errors_visibly(self):
+        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
+        self.assertIn("kmsShowEditorLoadError", html)
+        self.assertIn("document.getElementById('kmsEditorStatusSlot')", html)
+        self.assertIn("document.getElementById('status')", html)
+
+    def test_plugin_page_styles_live_mirror_and_snap_guides_after_relocation(self):
+        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
+        self.assertIn("#kmsStudioPlaceholder .studio-live-mirror {", html)
+        self.assertIn("#kmsStudioPlaceholder .studio-guide {", html)
+        self.assertIn("#kmsStudioPlaceholder .studio-guide.vertical {", html)
+        self.assertIn("#kmsStudioPlaceholder .studio-guide.horizontal {", html)
+        self.assertNotIn("background: linear-gradient(145deg, #d78861, #c66e42);", html)
+
+    def test_plugin_page_disables_broken_mobile_remote_link_and_mode(self):
+        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
+        self.assertIn("#kmsPreviewPlaceholder .remote-link {", html)
+        self.assertIn("const remoteMode = false;", html)
+
+    def test_plugin_page_wraps_embedded_scripts_for_retry_and_preserves_early_edits(self):
+        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
+        self.assertIn("(function() {", html)
+        load_body = html[html.index("async function kmsEnsureEmbeddedLoaded()"):html.index("document.addEventListener('DOMContentLoaded'")]
+        self.assertNotIn("kmsMarkPluginSettingsSaved();", load_body)
+
 
 if __name__ == "__main__":
     unittest.main()

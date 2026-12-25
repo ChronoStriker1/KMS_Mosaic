@@ -327,12 +327,32 @@ $config_path = $cfg['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf';
       linear-gradient(90deg, rgba(0,0,0,0.04) 1px, transparent 1px);
     background-size: 28px 28px;
     pointer-events: none;
+    z-index: 1;
   }
+  #kmsStudioPlaceholder .studio-live-mirror {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+    z-index: 0;
+  }
+  #kmsStudioPlaceholder .studio-guide {
+    position: absolute;
+    z-index: 8;
+    pointer-events: none;
+    background: rgba(255, 218, 150, 0.95);
+    box-shadow: 0 0 0 1px rgba(93, 38, 18, 0.35), 0 0 12px rgba(255, 190, 106, 0.55);
+  }
+  #kmsStudioPlaceholder .studio-guide.vertical { top: 0; bottom: 0; width: 1px; }
+  #kmsStudioPlaceholder .studio-guide.horizontal { left: 0; right: 0; height: 1px; }
   #kmsStudioPlaceholder .studio-card {
     position: absolute;
+    z-index: 2;
     border-radius: 6px;
-    border: 1px solid rgba(0,0,0,.12);
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,.5), 0 6px 14px rgba(0,0,0,.08);
+    border: 1px solid rgba(0,0,0,.18);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.35), 0 6px 14px rgba(0,0,0,.08);
     cursor: grab;
     display: flex;
     flex-direction: column;
@@ -345,12 +365,31 @@ $config_path = $cfg['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf';
     transition: box-shadow 0.15s, border-color 0.15s;
   }
   #kmsStudioPlaceholder .studio-card.video {
-    background: linear-gradient(145deg, #d78861, #c66e42);
+    background: linear-gradient(145deg, rgba(215, 136, 97, 0.16), rgba(198, 110, 66, 0.16));
     color: #1f130d;
   }
   #kmsStudioPlaceholder .studio-card.terminal {
-    background: linear-gradient(145deg, #e4ece7, #d8e1dc);
+    background: linear-gradient(145deg, rgba(228, 236, 231, 0.16), rgba(216, 225, 220, 0.16));
     color: #142019;
+  }
+  #kmsStudioPlaceholder .studio-card-title {
+    background: rgba(255, 255, 255, 0.72);
+    border-radius: 4px;
+    padding: 2px 7px;
+  }
+  #kmsPreviewPlaceholder .remote-link {
+    display: none !important;
+  }
+  #kmsEditorStatusSlot .status {
+    font-size: 12px;
+    margin-top: 2px;
+  }
+  #kmsEditorStatusSlot .status.error {
+    color: #b42318;
+    font-weight: 600;
+  }
+  #kmsEditorStatusSlot .status.success {
+    color: #1b6b3a;
   }
   #kmsStudioPlaceholder .studio-card:hover,
   #kmsStudioPlaceholder .studio-card.selected,
@@ -986,6 +1025,7 @@ $config_path = $cfg['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf';
         <div id="kmsMeta" class="kms-meta">
           Refreshing live service status and editor state.
         </div>
+        <div id="kmsEditorStatusSlot"></div>
       </div>
 
       <div class="kms-actions service-actions">
@@ -1446,12 +1486,32 @@ function kmsEmbeddedOverrides() {
         linear-gradient(90deg, rgba(0,0,0,0.04) 1px, transparent 1px);
       background-size: 28px 28px;
       pointer-events: none;
+      z-index: 1;
     }
+    #kmsStudioPlaceholder .studio-live-mirror {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: fill;
+      pointer-events: none;
+      z-index: 0;
+    }
+    #kmsStudioPlaceholder .studio-guide {
+      position: absolute;
+      z-index: 8;
+      pointer-events: none;
+      background: rgba(255, 218, 150, 0.95);
+      box-shadow: 0 0 0 1px rgba(93, 38, 18, 0.35), 0 0 12px rgba(255, 190, 106, 0.55);
+    }
+    #kmsStudioPlaceholder .studio-guide.vertical { top: 0; bottom: 0; width: 1px; }
+    #kmsStudioPlaceholder .studio-guide.horizontal { left: 0; right: 0; height: 1px; }
     #kmsStudioPlaceholder .studio-card {
       position: absolute;
+      z-index: 2;
       border-radius: 6px;
-      border: 1px solid rgba(0,0,0,.12);
-      box-shadow: inset 0 0 0 1px rgba(255,255,255,.5), 0 6px 14px rgba(0,0,0,.08);
+      border: 1px solid rgba(0,0,0,.18);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.35), 0 6px 14px rgba(0,0,0,.08);
       cursor: grab;
       display: flex;
       flex-direction: column;
@@ -1464,11 +1524,11 @@ function kmsEmbeddedOverrides() {
       transition: box-shadow 0.15s, border-color 0.15s;
     }
     #kmsStudioPlaceholder .studio-card.video {
-      background: linear-gradient(145deg, #d78861, #c66e42);
+      background: linear-gradient(145deg, rgba(215, 136, 97, 0.16), rgba(198, 110, 66, 0.16));
       color: #1f130d;
     }
     #kmsStudioPlaceholder .studio-card.terminal {
-      background: linear-gradient(145deg, #e4ece7, #d8e1dc);
+      background: linear-gradient(145deg, rgba(228, 236, 231, 0.16), rgba(216, 225, 220, 0.16));
       color: #142019;
     }
     #kmsStudioPlaceholder .studio-card:hover,
@@ -1754,8 +1814,7 @@ function kmsKeepSavedConnector(connector) {
 }
 
 function kmsInstallEmbeddedRuntimeWrappers() {
-  if (window.__kmsEmbeddedRuntimeWrappersInstalled) return;
-  if (typeof window.fillForm === 'function') {
+  if (typeof window.fillForm === 'function' && !window.fillForm.__kmsWrapped) {
     const originalFillForm = window.fillForm;
     window.fillForm = function(state, configPath, rawConfig) {
       kmsKeepSavedConnector(state?.connector || '');
@@ -1763,15 +1822,16 @@ function kmsInstallEmbeddedRuntimeWrappers() {
       kmsSanitizeRawConfigField();
       return result;
     };
+    window.fillForm.__kmsWrapped = true;
   }
-  if (typeof window.saveState === 'function') {
+  if (typeof window.saveState === 'function' && !window.saveState.__kmsWrapped) {
     const originalSaveState = window.saveState;
     window.saveState = async function(...args) {
       kmsSanitizeRawConfigField();
       return originalSaveState.apply(this, args);
     };
+    window.saveState.__kmsWrapped = true;
   }
-  window.__kmsEmbeddedRuntimeWrappersInstalled = true;
 }
 
 async function kmsSetVisibilityMode(mode) {
@@ -1832,13 +1892,37 @@ function kmsInstallWorkspaceHooks() {
   window.__kmsWorkspaceHooksInstalled = true;
 }
 
+function kmsShowEditorLoadError(message) {
+  const text = message || 'Unable to load editor.';
+  const statusSlot = document.getElementById('kmsEditorStatusSlot');
+  if (statusSlot) {
+    statusSlot.innerHTML = '';
+    const line = document.createElement('div');
+    line.className = 'status error';
+    line.textContent = text;
+    statusSlot.appendChild(line);
+  }
+  ['kmsPreviewPlaceholder', 'kmsStudioPlaceholder', 'kmsAdvancedPlaceholder'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = 'kms-panel-body kms-ui-error';
+    el.textContent = text;
+  });
+}
+
 function kmsRelocateWorkspaceElements() {
-  // Move the live preview element (with WebRTC connection) to the dedicated panel
+  const statusEl = document.getElementById('status');
+  const statusSlot = document.getElementById('kmsEditorStatusSlot');
+  if (statusEl && statusSlot) {
+    statusSlot.innerHTML = '';
+    statusSlot.appendChild(statusEl);
+  }
+
   const previewEl = document.querySelector('#kmsUiMount .preview-layout');
   const previewDest = document.getElementById('kmsPreviewPlaceholder');
   if (previewEl && previewDest) {
     previewEl.style.display = '';
-    // Strip inline sizing from preview-wrap so our CSS controls layout
+    previewEl.querySelectorAll('.remote-link').forEach((link) => link.remove());
     const previewWrap = previewEl.querySelector('.preview-wrap');
     if (previewWrap) {
       previewWrap.removeAttribute('style');
@@ -1907,6 +1991,10 @@ async function kmsEnsureEmbeddedLoaded() {
       if (!stateResponse.ok) throw new Error(statePayload.error || 'Unable to load editor state');
       const rewritten = kmsRewriteBackendHtml(html)
         .replace(
+          'const remoteMode = new URLSearchParams(window.location.search).get("remote") === "1";',
+          'const remoteMode = false;'
+        )
+        .replace(
           'document.getElementById("configPath").textContent = `Config: ${configPath}`;',
           'const configPathNode = document.getElementById("configPath"); if (configPathNode) configPathNode.textContent = `Config: ${configPath}`;'
         )
@@ -1917,7 +2005,6 @@ async function kmsEnsureEmbeddedLoaded() {
       const doc = new DOMParser().parseFromString(rewritten, 'text/html');
       kmsInstallEmbeddedStyles(doc);
 
-      // Remove style tags from body to prevent raw CSS rendering as text
       doc.querySelectorAll('style').forEach((s) => s.remove());
 
       const scripts = Array.from(doc.querySelectorAll('script')).map((script) => script.textContent || '');
@@ -1928,7 +2015,7 @@ async function kmsEnsureEmbeddedLoaded() {
       kmsInstallFetchShim();
       scripts.forEach((text) => {
         const script = document.createElement('script');
-        script.textContent = text;
+        script.textContent = `(function() {\n${text}\nkmsInstallEmbeddedRuntimeWrappers();\nif (typeof fillForm === 'function') fillForm = window.fillForm;\nif (typeof saveState === 'function') saveState = window.saveState;\n})();`;
         mount.appendChild(script);
       });
       kmsInstallWorkspaceHooks();
@@ -1941,7 +2028,6 @@ async function kmsEnsureEmbeddedLoaded() {
           if (typeof window.setStatus === 'function') window.setStatus(err.message, true);
         });
       }
-      kmsMarkPluginSettingsSaved();
       if (typeof window.scheduleLivePreview === 'function') {
         window.scheduleLivePreview();
       }
@@ -1949,15 +2035,16 @@ async function kmsEnsureEmbeddedLoaded() {
         window.setStatus(`Loaded ${statePayload.config_path}`, false, true);
       }
 
-      // Move live DOM elements (with bound event handlers) to dedicated panels
       kmsRelocateWorkspaceElements();
       kmsSetSelectedPaneState(window.__kmsLastSelectedPaneState || {});
       kmsSyncVisibilityMode();
 
       kmsEmbeddedLoaded = true;
     } catch (err) {
+      kmsEmbeddedLoaded = false;
       mount.className = 'kms-ui-error';
-      mount.textContent = err.message || 'Unable to load editor.';
+      mount.innerHTML = '';
+      kmsShowEditorLoadError(err.message || 'Unable to load editor.');
       throw err;
     } finally {
       kmsEmbeddedLoadPromise = null;
@@ -1974,7 +2061,9 @@ document.addEventListener('DOMContentLoaded', function() {
   if (reloadBtn) reloadBtn.addEventListener('click', kmsReloadConfigState);
   kmsBindPluginSettingsAutosave();
 
-  kmsEnsureEmbeddedLoaded();
+  kmsEnsureEmbeddedLoaded().catch((err) => {
+    console.error('KMS Mosaic initial editor load failed', err);
+  });
   kmsRefreshStatus();
   kmsSyncVisibilityMode();
 });

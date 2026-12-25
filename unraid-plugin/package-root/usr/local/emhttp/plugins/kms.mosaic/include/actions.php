@@ -421,16 +421,26 @@ try {
 
   if ($action === 'save') {
     require_post();
-    $cfg['SERVICE'] = (($_POST['SERVICE'] ?? 'enable') === 'enable') ? 'enable' : 'disable';
-    $cfg['WEB_SERVICE'] = (($_POST['WEB_SERVICE'] ?? 'enable') === 'enable') ? 'enable' : 'disable';
-    $port = (int)($_POST['WEB_PORT'] ?? 8788);
-    if ($port < 1 || $port > 65535) $port = 8788;
-    $cfg['WEB_PORT'] = (string)$port;
-    $cfg['CONFIG_PATH'] = trim((string)($_POST['CONFIG_PATH'] ?? '/boot/config/kms_mosaic.conf'));
-    if ($cfg['CONFIG_PATH'] === '' || preg_match('/[\r\n\0]/', $cfg['CONFIG_PATH'])) {
-      $cfg['CONFIG_PATH'] = '/boot/config/kms_mosaic.conf';
+    if (array_key_exists('SERVICE', $_POST)) {
+      $cfg['SERVICE'] = ($_POST['SERVICE'] === 'enable') ? 'enable' : 'disable';
     }
-    $cfg['LOG_ENABLE'] = (($_POST['LOG_ENABLE'] ?? 'disable') === 'enable') ? 'enable' : 'disable';
+    if (array_key_exists('WEB_SERVICE', $_POST)) {
+      $cfg['WEB_SERVICE'] = ($_POST['WEB_SERVICE'] === 'enable') ? 'enable' : 'disable';
+    }
+    if (array_key_exists('WEB_PORT', $_POST)) {
+      $port = (int)$_POST['WEB_PORT'];
+      if ($port < 1 || $port > 65535) $port = 8788;
+      $cfg['WEB_PORT'] = (string)$port;
+    }
+    if (array_key_exists('CONFIG_PATH', $_POST)) {
+      $cfg['CONFIG_PATH'] = trim((string)$_POST['CONFIG_PATH']);
+      if ($cfg['CONFIG_PATH'] === '' || preg_match('/[\r\n\0]/', $cfg['CONFIG_PATH'])) {
+        $cfg['CONFIG_PATH'] = '/boot/config/kms_mosaic.conf';
+      }
+    }
+    if (array_key_exists('LOG_ENABLE', $_POST)) {
+      $cfg['LOG_ENABLE'] = ($_POST['LOG_ENABLE'] === 'enable') ? 'enable' : 'disable';
+    }
     write_plugin_cfg_file($cfg_file, $cfg);
     run_service_command($service_script, 'restart');
   } elseif ($action === 'start' || $action === 'stop' || $action === 'restart') {

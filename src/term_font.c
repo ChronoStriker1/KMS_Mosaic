@@ -81,7 +81,7 @@ bool term_font_render(term_font *f, uint32_t cp, term_glyph *out) {
     if (bm->pixel_mode != FT_PIXEL_MODE_MONO && bm->pixel_mode != FT_PIXEL_MODE_GRAY) return false;
     out->w = (int)bm->width * s;
     out->h = (int)bm->rows * s;
-    out->x = f->scale > 0 ? slot->bitmap_left * s : (f->cell_w - out->w) / 2 + slot->bitmap_left;
+    out->x = slot->bitmap_left * s;
     out->y = f->baseline - slot->bitmap_top * s;
     if (out->w == 0 || out->h == 0) return true;
     out->alpha = malloc((size_t)out->w * (size_t)out->h);

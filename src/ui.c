@@ -3,6 +3,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int ui_next_visible_pane(const options_t *opt, int start, bool include_start) {
+    if (!opt || opt->pane_count <= 0) return start;
+    int offset = include_start ? 0 : 1;
+    for (int step = offset; step < opt->pane_count + offset; ++step) {
+        int candidate = (start + step) % opt->pane_count;
+        if (!options_pane_hidden(opt, candidate)) return candidate;
+    }
+    return start;
+}
+
 bool ui_state_init(ui_state *ui, const options_t *opt, bool use_mpv) {
     (void)use_mpv;
     memset(ui, 0, sizeof(*ui));
@@ -18,7 +28,10 @@ bool ui_state_init(ui_state *ui, const options_t *opt, bool use_mpv) {
     ui->fullscreen = opt->fullscreen_pane >= 0 && opt->fullscreen_pane < opt->pane_count;
     ui->fs_pane = ui->fullscreen ? opt->fullscreen_pane : 0;
     ui->fs_cycle = opt->fullscreen_cycle;
-    if (ui->fs_cycle) ui->fullscreen = true;
+    if (ui->fs_cycle) {
+        ui->fullscreen = true;
+        ui->fs_pane = ui_next_visible_pane(opt, ui->fs_pane, true);
+    }
 
     for (int i = 0; i < ui->role_count; ++i) {
         ui->perm[i] = opt->roles_set ? opt->roles[i] : i;
@@ -45,13 +58,17 @@ void ui_state_destroy(ui_state *ui) {
     ui->role_count = 0;
 }
 
-void ui_update_fs_cycle(ui_state *ui, int pane_count, int fs_cycle_sec, double now_sec) {
-    if (!ui->fs_cycle || pane_count <= 0) return;
+void ui_update_fs_cycle(ui_state *ui, const options_t *opt, double now_sec) {
+    if (!ui->fs_cycle || !opt || opt->pane_count <= 0) return;
+    int interval = opt->fs_cycle_sec > 0 ? opt->fs_cycle_sec : 5;
+    if (options_pane_hidden(opt, ui->fs_pane)) {
+        ui->fs_pane = ui_next_visible_pane(opt, ui->fs_pane, true);
+    }
     if (ui->fs_next_switch == 0.0) {
-        ui->fs_next_switch = now_sec + (fs_cycle_sec > 0 ? fs_cycle_sec : 5);
+        ui->fs_next_switch = now_sec + interval;
     } else if (now_sec >= ui->fs_next_switch) {
-        ui->fs_pane = (ui->fs_pane + 1) % pane_count;
-        ui->fs_next_switch = now_sec + (fs_cycle_sec > 0 ? fs_cycle_sec : 5);
+        ui->fs_pane = ui_next_visible_pane(opt, ui->fs_pane, false);
+        ui->fs_next_switch = now_sec + interval;
         ui->fullscreen = true;
     }
 }

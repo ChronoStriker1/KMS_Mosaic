@@ -44,6 +44,7 @@ static void install_signal_handlers(void) {
     struct sigaction stop = {0};
     stop.sa_handler = handle_stop;
     sigaction(SIGTERM, &stop, NULL);
+    sigaction(SIGINT, &stop, NULL);
 }
 
 int main(int argc, char **argv) {

@@ -26,5 +26,5 @@ typedef struct {
 
 bool ui_state_init(ui_state *ui, const options_t *opt, bool use_mpv);
 void ui_state_destroy(ui_state *ui);
-void ui_update_fs_cycle(ui_state *ui, int pane_count, int fs_cycle_sec, double now_sec);
+void ui_update_fs_cycle(ui_state *ui, const options_t *opt, double now_sec);
 #endif

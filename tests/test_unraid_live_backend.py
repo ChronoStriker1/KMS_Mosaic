@@ -386,6 +386,25 @@ class LiveBackendTests(unittest.TestCase):
             ["restart", "status", "start", "status", "stop", "status", "restart", "status", "status"],
         )
 
+    def test_saving_plugin_settings_preserves_existing_log_enable(self) -> None:
+        self.cfg.write_text(
+            f'SERVICE="enable"\nWEB_SERVICE="enable"\nWEB_PORT="{self.port}"\n'
+            f'CONFIG_PATH="{self.config}"\nLOG_ENABLE="enable"\n',
+            encoding="utf-8",
+        )
+        status, _, body = self.request_raw(
+            form={
+                "action": "save",
+                "csrf_token": self.csrf_token,
+                "SERVICE": "enable",
+                "WEB_SERVICE": "enable",
+                "WEB_PORT": str(self.port),
+                "CONFIG_PATH": str(self.config),
+            }
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIn('LOG_ENABLE="enable"', self.cfg.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

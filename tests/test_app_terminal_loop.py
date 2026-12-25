@@ -15,7 +15,7 @@ NOOP_FUNCTIONS = """
     display_preflight_expect_dri_driver_diag display_wait_for_master display_wait_for_page_flip
     display_warn_if_missing_dri
     drmGetRenderDeviceNameFromFd drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
-    drmModeGetConnector drmModeSetCrtc display_page_flip
+    drmModeGetConnector drmModeGetResources drmModeSetCrtc display_page_flip
     eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
     gbm_device_destroy gbm_surface_destroy gbm_surface_release_buffer
     glBindFramebuffer glFinish glGetString glViewport

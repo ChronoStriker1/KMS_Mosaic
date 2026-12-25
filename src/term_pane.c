@@ -430,14 +430,14 @@ static char **dup_argv(char *const argv[]){
 
 static void free_argv(char **argv){ if(!argv) return; for (size_t i=0; argv[i]; i++) free(argv[i]); free(argv); }
 
-static int sattr_to_rgb_idx(const VTermScreenCell *cell, int is_fg) {
-    VTermColor c = is_fg ? cell->fg : cell->bg;
-    // libvterm represents default fg/bg as distinct enum values
+static rgb8 sattr_to_rgb(const VTermScreenCell *cell, int is_fg) {
+    int want_fg = cell->attrs.reverse ? !is_fg : is_fg;
+    VTermColor c = want_fg ? cell->fg : cell->bg;
     if (c.type == VTERM_COLOR_DEFAULT_FG || c.type == VTERM_COLOR_DEFAULT_BG)
-        return is_fg ? 7 : 0; // white fg / black bg defaults
-    if (c.type == VTERM_COLOR_INDEXED) return c.indexed.idx;
-    if (c.type == VTERM_COLOR_RGB) return color_nearest_index(c.rgb.red, c.rgb.green, c.rgb.blue);
-    return is_fg ? 7 : 0;
+        return color_from_index(want_fg ? 7 : 0);
+    if (c.type == VTERM_COLOR_INDEXED) return color_from_index(c.indexed.idx);
+    if (c.type == VTERM_COLOR_RGB) return (rgb8){c.rgb.red, c.rgb.green, c.rgb.blue};
+    return color_from_index(want_fg ? 7 : 0);
 }
 
 // Helpers to draw simple box-drawing lines into the pane texture
@@ -485,93 +485,83 @@ static void composite_cell(term_pane *tp, int cx, int cy, const VTermScreenCell 
     font_ctx *font = &tp->font;
     pane_tex *tex = &tp->surface;
     uint8_t alpha = tp->alpha;
-    // Fill background
+    uint32_t cp = cell->chars[0];
+    if (cp == (uint32_t)-1 && cx > 0) return;
+    int span = cell->width > 1 ? cell->width : 1;
     int x0 = cx * font->tf.cell_w;
     int y0 = cy * font->tf.cell_h;
-    int x1 = x0 + font->tf.cell_w;
+    int x1 = x0 + span * font->tf.cell_w;
+    if (x1 > tex->tex_w) x1 = tex->tex_w;
     int y1 = y0 + font->tf.cell_h;
-    rgb8 bgc = color_from_index(sattr_to_rgb_idx(cell, 0));
+    rgb8 bgc = sattr_to_rgb(cell, 0);
     for (int y=y0; y<y1; y++) {
         uint8_t *row = tex->pixels + (size_t)y * tex->tex_w * 4 + x0 * 4;
         for (int x=x0; x<x1; x++) {
             row[0]=bgc.r; row[1]=bgc.g; row[2]=bgc.b; row[3]=alpha; row+=4;
         }
     }
-    // Foreground glyphs (support wide=1 only; treat wide as '?')
-    uint32_t cp = cell->chars[0];
-    if (cp == 0) return;
-    // Handle Unicode box-drawing with simple vector lines for clarity
+    if (cp == 0 || cp == (uint32_t)-1) return;
     if (font->tf.scale == 0 && cp >= 0x2500 && cp <= 0x257F) {
-        rgb8 fgc = color_from_index(sattr_to_rgb_idx(cell, 1));
+        rgb8 fgc = sattr_to_rgb(cell, 1);
         int thickness = font->tf.cell_h / 8; if (thickness < 1) thickness = 1; if (thickness > 2) thickness = 2;
-        int cxm = (x0 + x1) / 2; // center x
-        int cym = (y0 + y1) / 2; // center y
+        int cxm = (x0 + x1) / 2;
+        int cym = (y0 + y1) / 2;
         switch (cp) {
-            case 0x2500: case 0x2501: // ─
+            case 0x2500: case 0x2501:
                 draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x2502: case 0x2503: // │
+            case 0x2502: case 0x2503:
                 draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x250C: // ┌
-                draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x2510: // ┐
-                draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x2514: // └
-                draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x2518: // ┘
+            case 0x250C: case 0x256D:
                 draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x253C: // ┼
+            case 0x2510: case 0x256E:
+                draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
+            case 0x2514: case 0x2570:
+                draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, thickness, fgc, alpha); return;
+            case 0x2518: case 0x256F:
+                draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, thickness, fgc, alpha); return;
+            case 0x253C:
                 draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x252C: // ┬
-                draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x2534: // ┴
+            case 0x252C:
                 draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x251C: // ├
-                draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            case 0x2524: // ┤
+            case 0x2534:
+                draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, thickness, fgc, alpha); return;
+            case 0x251C:
                 draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
-            // Mixed single/double joins: approximate by drawing both segments slightly thicker
-            case 0x256B: // ╋ (thick cross)
-            case 0x256A: // ╊
-            case 0x256D: // ╭
-            case 0x256E: // ╮
-            case 0x256F: // ╯
-            case 0x2570: // ╰
-            case 0x2523: // ┣
-            case 0x252B: // ┫
-            case 0x2533: // ┳
-            case 0x253B: // ┻
-            case 0x254B: // ╋
+            case 0x2524:
+                draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, thickness, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
+            case 0x256B:
+            case 0x256A:
+            case 0x254B:
                 { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2550: // double ─
+            case 0x2550:
             { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2551: // double │
+            case 0x2551:
             { int t2 = thickness+1; if (t2>3) t2=3; draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2554: // double ┌
-            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2557: // double ┐
-            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x255A: // double └
-            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x255D: // double ┘
+            case 0x2554:
             { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x256C: // double ┼
+            case 0x2557:
+            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
+            case 0x255A:
+            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, t2, fgc, alpha); return; }
+            case 0x255D:
+            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, t2, fgc, alpha); return; }
+            case 0x256C:
             { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2566: // double ┬
-            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2569: // double ┴
+            case 0x2566: case 0x2533:
             { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, cym, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2560: // double ├
-            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
-            case 0x2563: // double ┤
+            case 0x2569: case 0x253B:
+            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, cym, x0, x1, y0, y1, t2, fgc, alpha); return; }
+            case 0x2560: case 0x2523:
             { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, cxm, x1-1, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
+            case 0x2563: case 0x252B:
+            { int t2 = thickness+1; if (t2>3) t2=3; draw_h_line(tex, cym, x0+1, cxm, x0, x1, y0, y1, t2, fgc, alpha); draw_v_line(tex, cxm, y0+1, y1-1, x0, x1, y0, y1, t2, fgc, alpha); return; }
             default:
-                // Fallback to ASCII-like minimal rendering
                 draw_h_line(tex, cym, x0+1, x1-1, x0, x1, y0, y1, thickness, fgc, alpha); return;
         }
     }
     term_glyph *g = get_glyph(font, cp);
     if (!g) return;
-    rgb8 fgc = color_from_index(sattr_to_rgb_idx(cell, 1));
+    rgb8 fgc = sattr_to_rgb(cell, 1);
     int gx = x0 + g->x;
     int gy = y0 + g->y;
     // Clip horizontally to avoid negative pointer math when a glyph starts left of its cell

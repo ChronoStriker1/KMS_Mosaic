@@ -199,7 +199,9 @@ void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, me
         }
         if (osd_media && osd_media->mpv) {
         static osd_ctx *osd = NULL;
-        if (!osd) osd = osd_create(opt->font_px ? opt->font_px : 20);
+        int osd_px = opt->font_px ? opt->font_px : 20;
+        if (!osd) osd = osd_create(osd_px);
+        else osd_set_font_px(osd, osd_px);
         char line[512];
         snprintf(line, sizeof line, "%s %lld/%lld - %s",
                  osd_media->osd_paused ? "Paused" : "Playing",

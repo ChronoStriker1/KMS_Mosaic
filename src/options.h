@@ -129,6 +129,12 @@ void push_pane_mpv_opt(pane_media_config *pane_media, const char *kv);
 const char *trim(char *s);
 void parse_playlist_ext(options_t *opt, const char *file);
 char **tokenize_file(const char *path, int *argc_out);
+enum {
+    OPTIONS_PARSE_OK = 0,
+    OPTIONS_PARSE_ERROR = 1,
+    OPTIONS_PARSE_HELP = 2
+};
+
 int options_parse_cli(options_t *opt, int argc, char **argv, int *debug);
 void options_destroy(options_t *opt);
 const char *default_config_path(void);
