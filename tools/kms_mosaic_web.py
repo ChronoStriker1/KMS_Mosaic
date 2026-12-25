@@ -3751,7 +3751,9 @@ HTML = r"""<!doctype html>
       const otherEl = document.getElementById("inspectorPaneMpvOpts");
       const watchdogEl = document.getElementById("inspectorPaneWatchdog");
       if (!panscanEl || !shadersEl || !otherEl || !watchdogEl) return;
+      const existingGroups = parseMpvOptionGroups(state.pane_mpv_opts?.[paneIndex] || []);
       state.pane_mpv_opts[paneIndex] = buildMpvOptsFromParts({
+        videoMode: existingGroups.videoMode,
         hwdec: document.getElementById("inspectorPaneHwdec")?.value || "",
         scale: document.getElementById("inspectorPaneScale")?.value || "",
         deband: document.getElementById("inspectorPaneDeband")?.value || "",
@@ -4295,6 +4297,18 @@ HTML = r"""<!doctype html>
       };
     }
 
+    function chainTreeForRoles(roles, kind) {
+      if (!roles.length) return null;
+      if (roles.length === 1) return { leaf: true, role: roles[0] };
+      return {
+        leaf: false,
+        kind,
+        pct: Math.round(100 / roles.length),
+        first: { leaf: true, role: roles[0] },
+        second: chainTreeForRoles(roles.slice(1), kind),
+      };
+    }
+
     function presetTreeFromState(nextState) {
       const paneCount = Math.max(1, Number(nextState?.pane_count || 2));
       if (paneCount <= 1) return { leaf: true, role: 0 };
@@ -4303,8 +4317,8 @@ HTML = r"""<!doctype html>
       const layout = nextState?.layout || "stack";
       const colPct = Math.max(20, Math.min(80, 100 - Number(nextState?.right_frac || 33)));
       const rowPct = Math.max(10, Math.min(90, Number(nextState?.pane_split || 50)));
-      if (layout === "stack") return balancedTreeForRoles(roles, true);
-      if (layout === "row") return balancedTreeForRoles(roles, false);
+      if (layout === "stack") return chainTreeForRoles(roles, "row");
+      if (layout === "row") return chainTreeForRoles(roles, "col");
       if (layout === "overlay") {
         return {
           leaf: false,
@@ -4542,7 +4556,7 @@ HTML = r"""<!doctype html>
 
     function splitTreeResizeContext(nextState, role) {
       if (!nextState || role < 0) return null;
-      const splitTree = nextState === state ? ensureSplitTreeModel() : parseSplitTreeSpec(nextState.split_tree || "");
+      const splitTree = (nextState === state ? normalizeSplitTreeState() : parseSplitTreeSpec(nextState.split_tree || "")) || presetTreeFromState(nextState);
       if (!splitTree) return null;
       const trail = splitTreeTrailForRole(splitTree, role);
       if (!trail) return null;
@@ -5532,6 +5546,16 @@ HTML = r"""<!doctype html>
             setStatus("Added a new queue entry.", false);
           });
         }
+        const queueField = selectedPaneQueueField();
+        if (queueField) {
+          queueField.addEventListener("input", () => {
+            const ctx = queueEditorContext();
+            if (!ctx || !ctx.editable) return;
+            const paths = queueField.value.split("\n").map((v) => v.trim()).filter(Boolean);
+            ctx.apply(paths);
+            renderStudioBoard();
+          });
+        }
         bindStudioSizeInputs(studioInspector);
         bindPaneTemplateControls();
         document.getElementById("inspectorRestartPane")?.addEventListener("click", () => {
@@ -5767,7 +5791,15 @@ HTML = r"""<!doctype html>
           overlay.style.display = "block";
         });
         thumb.addEventListener("mouseleave", () => {
-          if (window.__kmsThumbHoverOverlay) window.__kmsThumbHoverOverlay.style.display = "none";
+          const overlay = window.__kmsThumbHoverOverlay;
+          if (!overlay) return;
+          overlay.querySelectorAll("video").forEach((video) => {
+            try { video.pause(); } catch (_) {}
+            video.removeAttribute("src");
+            try { video.load(); } catch (_) {}
+          });
+          overlay.innerHTML = "";
+          overlay.style.display = "none";
         });
       });
       playlistEditor.querySelectorAll("video[data-preview-video]").forEach((video) => {
@@ -5892,15 +5924,24 @@ HTML = r"""<!doctype html>
     function updateQueueGroup(groupIndex, patch) {
       const ctx = queueEditorContext();
       if (!ctx) return;
-      const groups = compressPlaylistPaths(ctx.paths);
+      const playlistEditor = selectedPaneQueueEditor();
+      const itemNodes = playlistEditor ? Array.from(playlistEditor.querySelectorAll(".playlist-item")) : [];
+      const groups = itemNodes.length
+        ? itemNodes.map((node) => ({
+            path: node.querySelector(".playlist-path")?.value || "",
+            count: Math.max(1, Number(node.querySelector(".playlist-repeat")?.value || 1)),
+          }))
+        : compressPlaylistPaths(ctx.paths);
       if (groupIndex < 0 || groupIndex >= groups.length) return;
       groups[groupIndex] = {
         ...groups[groupIndex],
         ...patch,
       };
       groups[groupIndex].count = Math.max(1, Number(groups[groupIndex].count || 1));
-      ctx.apply(expandPlaylistGroups(groups));
-      renderPlaylistEditor();
+      const nextPaths = expandPlaylistGroups(groups);
+      ctx.apply(nextPaths);
+      const queueField = selectedPaneQueueField();
+      if (queueField) queueField.value = nextPaths.join("\n");
       renderStudioBoard();
     }
 
@@ -6015,6 +6056,10 @@ HTML = r"""<!doctype html>
       commitStudioHistory(historySnapshot);
       const paneCountInput = document.getElementById("paneCount");
       if (paneCountInput) paneCountInput.value = String(state.pane_count);
+      if (typeof fillPaneSelect === "function") {
+        fillPaneSelect("fullscreenPane", state.fullscreen_pane, "Off");
+        fillPaneSelect("osdPane", state.osd_pane, "Automatic");
+      }
       selectRole(newRole);
       renderStudioBoard();
       renderStudioInspector();
@@ -6051,12 +6096,22 @@ HTML = r"""<!doctype html>
       state.pane_video_paths.splice(paneIndex, 1);
       state.pane_mpv_opts.splice(paneIndex, 1);
       state.pane_count = Math.max(1, state.pane_count - 1);
+      ["fullscreen_pane", "osd_pane", "focus_pane"].forEach((key) => {
+        const current = Number(state[key]);
+        if (!Number.isFinite(current) || current < 0) return;
+        if (current === role) state[key] = -1;
+        else if (current > role) state[key] = current - 1;
+      });
       ensurePaneCommands(state);
       state.splitTreeModel = tree;
       syncSplitTreeState();
       commitStudioHistory(historySnapshot);
       const paneCountInput = document.getElementById("paneCount");
       if (paneCountInput) paneCountInput.value = String(state.pane_count);
+      if (typeof fillPaneSelect === "function") {
+        fillPaneSelect("fullscreenPane", state.fullscreen_pane, "Off");
+        fillPaneSelect("osdPane", state.osd_pane, "Automatic");
+      }
       selectRole(-1);
       renderStudioBoard();
       renderStudioInspector();
@@ -6842,12 +6897,15 @@ HTML = r"""<!doctype html>
     }
 
     async function setRemoteVisibility(mode) {
-      if (!remoteState) throw new Error("Remote state is not loaded yet");
-      remoteState.visibility_mode = mode;
+      const stateResponse = await fetch("/api/state");
+      const statePayload = await stateResponse.json();
+      if (!stateResponse.ok) throw new Error(statePayload.error || "Failed to load latest state");
+      const latestState = statePayload.state;
+      latestState.visibility_mode = mode;
       const response = await fetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state: remoteState }),
+        body: JSON.stringify({ state: latestState }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Failed to change visible content");
