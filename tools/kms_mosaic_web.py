@@ -2846,6 +2846,8 @@ HTML = r"""<!doctype html>
       display: grid;
       gap: 8px;
       min-height: 112px;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 112px;
       transition: border-color 120ms ease, box-shadow 120ms ease;
     }
     .playlist-item.alt {
@@ -4611,7 +4613,6 @@ HTML = r"""<!doctype html>
           const result = resizePaneAxis(role, axis, parsed);
           if (!result.ok) {
             input.value = String(result.value);
-            renderPlaylistEditor();
             renderStudioBoard();
             renderStudioInspector();
             setStatus(
@@ -4625,7 +4626,6 @@ HTML = r"""<!doctype html>
             return;
           }
           commitStudioHistory(historySnapshot);
-          renderPlaylistEditor();
           renderStudioBoard();
           renderStudioInspector();
           setStatus(
@@ -5082,7 +5082,6 @@ HTML = r"""<!doctype html>
           commitStudioHistory(historySnapshot);
           draggedStudioRole = null;
           selectRole(sourceRole);
-          renderPlaylistEditor();
           renderStudioBoard();
           renderStudioInspector();
           setStatus(`Swapped ${roleTitle(sourceRole)} with ${roleTitle(role)}.`, false);
@@ -5304,7 +5303,6 @@ HTML = r"""<!doctype html>
       state.pane_mpv_opts[role] = Array.isArray(pane.mpv_opts) ? pane.mpv_opts.slice() : [];
       renderStudioBoard();
       renderStudioInspector();
-      renderPlaylistEditor();
       setStatus(`Applied pane template ${template.name || ""}; save config to activate it.`, false, true);
     }
 
@@ -5458,11 +5456,6 @@ HTML = r"""<!doctype html>
           "inspectorPaneMpvOpts",
         ].forEach((id) => {
           document.getElementById(id).addEventListener("input", () => {
-            syncInspectorPaneMpvOpts(paneIndex);
-            renderStudioBoard();
-            renderPlaylistEditor();
-          });
-          document.getElementById(id).addEventListener("change", () => {
             syncInspectorPaneMpvOpts(paneIndex);
             renderStudioBoard();
             renderPlaylistEditor();
@@ -5855,7 +5848,6 @@ HTML = r"""<!doctype html>
       const ctx = queueEditorContext();
       if (!ctx || !ctx.editable) return;
       ctx.apply([...(ctx.paths || []), ""]);
-      renderPlaylistEditor();
       renderStudioBoard();
       renderStudioInspector();
     }
@@ -5920,7 +5912,6 @@ HTML = r"""<!doctype html>
       const paneCountInput = document.getElementById("paneCount");
       if (paneCountInput) paneCountInput.value = String(state.pane_count);
       selectRole(newRole);
-      renderPlaylistEditor();
       renderStudioBoard();
       renderStudioInspector();
       return true;
@@ -5963,7 +5954,6 @@ HTML = r"""<!doctype html>
       const paneCountInput = document.getElementById("paneCount");
       if (paneCountInput) paneCountInput.value = String(state.pane_count);
       selectRole(-1);
-      renderPlaylistEditor();
       renderStudioBoard();
       renderStudioInspector();
       return true;
@@ -6255,7 +6245,6 @@ HTML = r"""<!doctype html>
       syncSplitTreeState();
       renderStudioBoard();
       renderStudioInspector();
-      renderPlaylistEditor();
       return true;
     }
 
@@ -6339,7 +6328,6 @@ HTML = r"""<!doctype html>
         state.splitTreeModel = presetTreeFromState(state);
         syncSplitTreeState();
       }
-      renderPlaylistEditor();
       renderStudioBoard();
       renderStudioInspector();
       applyPreviewGeometry();
@@ -6426,7 +6414,6 @@ HTML = r"""<!doctype html>
       document.getElementById("fullscreenCycle").checked = !!state.fullscreen_cycle;
       document.getElementById("extraLines").value = state.extra_lines || "";
       document.getElementById("rawConfig").value = rawConfigText;
-      renderPlaylistEditor();
       renderStudioBoard();
       renderStudioInspector();
       applyPreviewGeometry();
@@ -6909,7 +6896,6 @@ HTML = r"""<!doctype html>
         await saveState();
       } catch (err) {
         state.visibility_mode = previousMode;
-        renderPlaylistEditor();
         renderStudioBoard();
         renderStudioInspector();
         applyPreviewGeometry();
@@ -7086,7 +7072,6 @@ HTML = r"""<!doctype html>
       const el = document.getElementById(id);
       if (!el) return;
       el.addEventListener("input", () => syncFormToState());
-      el.addEventListener("change", () => syncFormToState());
     });
     window.currentVisibilityMode = currentVisibilityMode;
     window.fillForm = fillForm;
