@@ -941,6 +941,15 @@ class KmsMosaicWebConfigTests(unittest.TestCase):
         self.assertEqual(second["pane_mpv_opts"], [["mute=yes"], []])
         self.assertEqual(second["pane_commands"], ["", "tail -F /var/log/syslog -n 500"])
 
+    def test_cli_defaults_host_to_loopback(self) -> None:
+        with mock.patch.object(sys, "argv", ["kms_mosaic_web.py"]):
+            args = kms_mosaic_web.parse_cli_args()
+        self.assertEqual(args.host, "127.0.0.1")
+
+        with mock.patch.object(sys, "argv", ["kms_mosaic_web.py", "--host", "0.0.0.0"]):
+            explicit = kms_mosaic_web.parse_cli_args()
+        self.assertEqual(explicit.host, "0.0.0.0")
+
 
 if __name__ == "__main__":
     unittest.main()

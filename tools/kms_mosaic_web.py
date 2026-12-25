@@ -7800,7 +7800,7 @@ def parse_cli_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Web UI for KMS Mosaic")
     parser.add_argument("--config", default=default_config_path(), help="Config file to edit")
     parser.add_argument("--scenes", help="Named-scene JSON file (defaults beside the config file)")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind host")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host")
     parser.add_argument("--port", type=int, default=8787, help="Bind port")
     parser.add_argument("--dump-state", action="store_true", help="Print parsed config state as JSON and exit")
     parser.add_argument("--dump-connectors", action="store_true", help="Print connected display outputs as JSON and exit")
