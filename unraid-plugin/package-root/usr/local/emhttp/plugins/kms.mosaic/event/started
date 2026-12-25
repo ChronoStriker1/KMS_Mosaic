@@ -26,5 +26,5 @@ if [ -r "$CFG" ]; then
 fi
 
 if [ "${SERVICE:-enable}" = "enable" ] || [ "${WEB_SERVICE:-enable}" = "enable" ]; then
-  /usr/local/emhttp/plugins/kms.mosaic/scripts/kms_mosaic-service start >/dev/null 2>&1 || true
+  KMS_MOSAIC_BOOT=1 /usr/local/emhttp/plugins/kms.mosaic/scripts/kms_mosaic-service start >/dev/null 2>&1 || true
 fi

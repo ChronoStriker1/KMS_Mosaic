@@ -67,6 +67,7 @@ load_plugin_cfg() {
 
 load_plugin_cfg "$CFG"
 
+case "$STARTUP_HEALTH_TIMEOUT" in ''|*[!0-9]*|0) STARTUP_HEALTH_TIMEOUT=30 ;; esac
 case "$RUNTIME_HEALTH_INTERVAL" in ''|*[!0-9]*) RUNTIME_HEALTH_INTERVAL=30 ;; esac
 case "$RUNTIME_HEALTH_TIMEOUT" in ''|*[!0-9]*|0) RUNTIME_HEALTH_TIMEOUT=15 ;; esac
 
@@ -92,7 +93,8 @@ trim_file() {
     rm -f "$tmp" 2>/dev/null || true
     return 0
   }
-  mv -f "$tmp" "$file"
+  cat "$tmp" > "$file" 2>/dev/null || true
+  rm -f "$tmp" 2>/dev/null || true
 }
 
 lifecycle_event() {
@@ -257,7 +259,7 @@ from pathlib import Path
 
 config_path = Path(os.environ["CONFIG_PATH"])
 try:
-    tokens = shlex.split(config_path.read_text(encoding="utf-8"))
+    tokens = shlex.split(config_path.read_text(encoding="utf-8"), comments=True)
 except (OSError, ValueError):
     raise SystemExit(0)
 
@@ -303,7 +305,9 @@ PY
 }
 
 has_configured_media_requirements() {
-  configured_media_requirements | grep -q .
+  local requirements=""
+  requirements="$(configured_media_requirements || true)"
+  [ -n "$requirements" ]
 }
 
 unraid_array_started() {
@@ -499,8 +503,10 @@ monitor_kms_child() {
   local groups_file="$2"
   local reason_file="$3"
   local health_pending=0
+  local first_frame_seen=0
   local health_baseline=""
   local health_deadline=0
+  local active_timeout="$RUNTIME_HEALTH_TIMEOUT"
   local next_health_check=$SECONDS
 
   local waiting_logged=0
@@ -525,18 +531,23 @@ monitor_kms_child() {
         health_baseline="$(snapshot_fingerprint)"
         touch "$SNAPSHOT_REQUEST"
         health_pending=1
-        health_deadline=$((SECONDS + RUNTIME_HEALTH_TIMEOUT))
+        active_timeout="$RUNTIME_HEALTH_TIMEOUT"
+        if [ "$first_frame_seen" -eq 0 ] && [ "$STARTUP_HEALTH_TIMEOUT" -gt "$active_timeout" ]; then
+          active_timeout="$STARTUP_HEALTH_TIMEOUT"
+        fi
+        health_deadline=$((SECONDS + active_timeout))
       elif [ "$health_pending" -eq 1 ]; then
         local health_current=""
         health_current="$(snapshot_fingerprint)"
         if [ -n "$health_current" ] && [ "$health_current" != "$health_baseline" ]; then
+          first_frame_seen=1
           health_pending=0
           next_health_check=$((SECONDS + RUNTIME_HEALTH_INTERVAL))
           rm -f "$SNAPSHOT_REQUEST" 2>/dev/null || true
         elif [ "$SECONDS" -ge "$health_deadline" ]; then
           printf '%s\n' "render-timeout" > "$reason_file"
           lifecycle_event "kms" "render-timeout" "$child" \
-            "no_fresh_frame=${RUNTIME_HEALTH_TIMEOUT}s"
+            "no_fresh_frame=${active_timeout}s"
           kill "$child" 2>/dev/null || true
           local health_kill_wait=0
           while [ "$health_kill_wait" -lt 3 ] && supervised_child_is_active "$child"; do
@@ -763,7 +774,9 @@ cleanup_pidfile_if_matches() {
 }
 
 start_kms() {
-  [ "${SERVICE}" = "enable" ] || return 0
+  if [ "${KMS_MOSAIC_BOOT:-0}" = "1" ] && [ "${SERVICE}" != "enable" ]; then
+    return 0
+  fi
   if is_kms_running && is_kms_supervisor_running; then
     return 0
   fi
@@ -854,7 +867,9 @@ stop_kms() {
 }
 
 start_web() {
-  [ "${WEB_SERVICE}" = "enable" ] || return 0
+  if [ "${KMS_MOSAIC_BOOT:-0}" = "1" ] && [ "${WEB_SERVICE}" != "enable" ]; then
+    return 0
+  fi
   if is_web_running && is_web_supervisor_running; then
     return 0
   fi

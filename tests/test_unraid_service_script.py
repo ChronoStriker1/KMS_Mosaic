@@ -284,6 +284,7 @@ class UnraidServiceScriptTests(unittest.TestCase):
                     "LIFECYCLE_LOG": str(tmp / "lifecycle.log"),
                     "SNAPSHOT_REQUEST": str(tmp / "snapshot.request"),
                     "SNAPSHOT_OUTPUT": str(tmp / "snapshot.rgba"),
+                    "STARTUP_HEALTH_TIMEOUT": "1",
                     "RUNTIME_HEALTH_INTERVAL": "1",
                     "RUNTIME_HEALTH_TIMEOUT": "1",
                     "HEALTH_RESTART_DELAY": "0.05",
@@ -361,6 +362,7 @@ class UnraidServiceScriptTests(unittest.TestCase):
                     "LIFECYCLE_LOG": str(tmp / "lifecycle.log"),
                     "SNAPSHOT_REQUEST": str(tmp / "snapshot.request"),
                     "SNAPSHOT_OUTPUT": str(tmp / "snapshot.rgba"),
+                    "STARTUP_HEALTH_TIMEOUT": "1",
                     "RUNTIME_HEALTH_INTERVAL": "1",
                     "RUNTIME_HEALTH_TIMEOUT": "1",
                     "HEALTH_RESTART_DELAY": "0.05",
@@ -654,6 +656,109 @@ class UnraidServiceScriptTests(unittest.TestCase):
         self.assertEqual(started_result.returncode, 0, started_result.stderr)
         self.assertFalse(marker_started.exists())
         self.assertEqual((tmp / "started.calls").read_text(encoding="utf-8").strip(), "start")
+
+    def test_trim_file_preserves_inode_for_open_append_writer(self) -> None:
+        tmp = self.make_temp_dir()
+        log_file = tmp / "web.log"
+        env = self.service_env(tmp, "#!/bin/bash\n")
+        result = self.run_service_functions(
+            env,
+            f'exec 3>>"{log_file}"; '
+            f'for i in $(seq 1 200); do printf "line-%04d-0123456789\\n" "$i" >&3; done; '
+            f'before_inode=$(stat -c "%i" "{log_file}"); '
+            f'trim_file "{log_file}" 1000; '
+            f'after_inode=$(stat -c "%i" "{log_file}"); '
+            f'printf "after-trim-marker\\n" >&3; '
+            f'exec 3>&-; '
+            f'printf "same_inode=%s\\n" "$([ "$before_inode" = "$after_inode" ] && echo 1 || echo 0)"; '
+            f'grep -q "after-trim-marker" "{log_file}" && echo "marker=1" || echo "marker=0"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("same_inode=1", result.stdout)
+        self.assertIn("marker=1", result.stdout)
+
+    def test_large_media_config_and_comments_work_in_media_requirements(self) -> None:
+        tmp = self.make_temp_dir()
+        cfg_file = tmp / "kms_mosaic.conf"
+        lines = [
+            "# don't rotate this display",
+            "# --playlist /mnt/user/commented_out.m3u",
+            "--pane-media 1",
+        ]
+        for idx in range(500):
+            lines.append(f"--pane-video 1 /mnt/user/videos/clip_{idx:04d}.mp4")
+        cfg_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        env = self.service_env(tmp, "#!/bin/bash\n")
+        result = self.run_service_functions(
+            env,
+            f'CONFIG_PATH="{cfg_file}"; '
+            'has_configured_media_requirements && echo "has=1" || echo "has=0"; '
+            'reqs="$(configured_media_requirements)"; '
+            'printf "%s\\n" "$reqs" | grep -q "commented_out.m3u" && echo "comment_leaked=1" || echo "comment_leaked=0"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("has=1", result.stdout)
+        self.assertIn("comment_leaked=0", result.stdout)
+
+    def test_boot_disable_only_gates_boot_start_not_manual_start(self) -> None:
+        tmp = self.make_temp_dir()
+        cfg = tmp / "kms.mosaic.cfg"
+        cfg.write_text('SERVICE="disable"\nWEB_SERVICE="disable"\n', encoding="utf-8")
+        env = self.service_env(tmp, "#!/bin/bash\n", KMS_MOSAIC_CFG=str(cfg))
+        result = self.run_service_functions(
+            env,
+            'is_kms_running() { return 1; }; is_kms_supervisor_running() { return 1; }; '
+            'has_configured_media_requirements() { return 1; }; '
+            'wait_for_runtime_dependencies() { echo "manual_kms_reached"; return 1; }; '
+            'is_web_running() { return 1; }; is_web_supervisor_running() { return 1; }; '
+            'launch_detached() { echo "manual_web_reached"; sleep 0.1 & }; '
+            'KMS_MOSAIC_BOOT=1 start_kms; echo "boot_kms=$?"; '
+            'KMS_MOSAIC_BOOT=1 start_web; echo "boot_web=$?"; '
+            'KMS_MOSAIC_BOOT=0 start_kms || true; '
+            'WEB_SUPERVISOR_PIDFILE="' + str(tmp / 'w.pid') + '"; '
+            'KMS_MOSAIC_BOOT=0 start_web >/dev/null 2>&1 || true',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("boot_kms=0", result.stdout)
+        self.assertIn("boot_web=0", result.stdout)
+        self.assertIn("manual_kms_reached", result.stdout)
+        started_text = (
+            ROOT / "unraid-plugin" / "package-root" / "usr" / "local" / "emhttp" / "plugins" / "kms.mosaic" / "event" / "started"
+        ).read_text(encoding="utf-8")
+        self.assertIn("KMS_MOSAIC_BOOT=1", started_text)
+
+    def test_startup_health_timeout_protects_slow_first_frame_from_runtime_watchdog(self) -> None:
+        tmp = self.make_temp_dir()
+        count_file = tmp / "count"
+        snap_out = tmp / "snapshot.rgba"
+        wrapper_src = (
+            "#!/bin/bash\n"
+            f"printf 'run\\n' >> {count_file!s}\n"
+            "trap 'exit 0' TERM INT HUP\n"
+            "sleep 2\n"
+            f"printf 'frame1' > {snap_out!s}\n"
+            "while :; do sleep 0.1; done\n"
+        )
+        env = self.service_env(
+            tmp,
+            wrapper_src,
+            STARTUP_HEALTH_TIMEOUT="4",
+            RUNTIME_HEALTH_INTERVAL="1",
+            RUNTIME_HEALTH_TIMEOUT="1",
+            HEALTH_RESTART_DELAY="0.05",
+            SUPERVISOR_POLL_INTERVAL="0.05",
+        )
+        self.start_supervisor(env)
+        time.sleep(2.4)
+        self.assertEqual(count_file.read_text(encoding="utf-8").count("run"), 1)
+        self.assertTrue(snap_out.exists())
+        lifecycle_log = pathlib.Path(env["LIFECYCLE_LOG"])
+        self.wait_for(
+            lambda: lifecycle_log.exists()
+            and "event=render-timeout" in lifecycle_log.read_text(encoding="utf-8")
+            and count_file.read_text(encoding="utf-8").count("run") >= 2,
+            8.0,
+        )
 
 
 if __name__ == "__main__":
