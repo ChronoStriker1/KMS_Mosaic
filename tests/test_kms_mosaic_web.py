@@ -5,6 +5,7 @@ import inspect
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -773,6 +774,172 @@ class KmsMosaicWebConfigTests(unittest.TestCase):
         self.assertEqual(parsed["pane_video_paths"][0], ["/media/main.mp4"])
         self.assertEqual(parsed["pane_playlists"][1], "/media/playlist.m3u")
         self.assertEqual(parsed["pane_mpv_opts"][1], ["mute=yes"])
+
+    def test_config_line_quoting_escapes_and_comments_parse_to_exact_paths(self) -> None:
+        cases = [
+            ("--pane-video 1 /media/plain.mp4", ["/media/plain.mp4"]),
+            ("--pane-video 1 '/media/two words.mp4'", ["/media/two words.mp4"]),
+            ('--pane-video 1 "/media/two words.mp4"', ["/media/two words.mp4"]),
+            ("--pane-video 1 '/media/it'\"'\"'s here.mp4'", ["/media/it's here.mp4"]),
+            ("--pane-video 1 /media/'mixed quo'\"ting \"here.mp4", ["/media/mixed quoting here.mp4"]),
+            ("--pane-video 1 /media/two\\ words.mp4", ["/media/two words.mp4"]),
+            ("--pane-video 1 /media/it\\'s.mp4", ["/media/it's.mp4"]),
+            ('--pane-video 1 "/media/\\"best\\" of.mp4"', ['/media/"best" of.mp4']),
+            ('--pane-video 1 "/media/back\\\\slash.mp4"', ["/media/back\\slash.mp4"]),
+            ('--pane-video 1 "C:\\new\\clip.mp4"', ["C:\\new\\clip.mp4"]),
+            ("--pane-video 1 'C:\\new\\clip.mp4'", ["C:\\new\\clip.mp4"]),
+            ("--pane-video 1 '/media/$HOME `x` & [1].mp4'", ["/media/$HOME `x` & [1].mp4"]),
+            ("--pane-video 1 /media/a.mp4 # favourite", ["/media/a.mp4"]),
+            ("--pane-video 1 /media/a.mp4 # don't stop", ["/media/a.mp4"]),
+            ("--pane-video 1 '/media/clip #7.mkv' # seven", ["/media/clip #7.mkv"]),
+            ("\t--pane-video\t1 \t '/media/tab\there.mp4'\t", ["/media/tab\there.mp4"]),
+            ("--pane-video 1 '/media/Se\u00f1or [\u65e5\u672c\u8a9e].mkv'", ["/media/Se\u00f1or [\u65e5\u672c\u8a9e].mkv"]),
+            ("--pane-video 1 /media/\u65e5\u672c\u8a9e.mkv", ["/media/\u65e5\u672c\u8a9e.mkv"]),
+            ("--pane-video 1 /media/hard\u00a0space.mp4", ["/media/hard\u00a0space.mp4"]),
+            ("--pane-video 1 ''", [""]),
+            ("--pane-video 1 a.mp4 --pane-video 1 'b c.mp4'", ["a.mp4", "b c.mp4"]),
+            ("'--pane-video' \"1\" a.mp4", ["a.mp4"]),
+        ]
+        for line, expected in cases:
+            with self.subTest(line=line):
+                parsed = kms_mosaic_web.parse_config_text(line)
+                self.assertEqual(parsed["pane_video_paths"], [expected, []])
+                self.assertEqual(parsed["extra_lines"], "")
+
+    def test_unreadable_config_lines_are_kept_without_losing_their_neighbours(self) -> None:
+        text = (
+            "# my notes\r\n"
+            "--pane-count 2\r\n"
+            "--pane-video 1 /media/a.mp4\r\n"
+            "--pane-video 1 '/media/never closed.mp4\r\n"
+            '--pane-video 1 "/media/also open.mp4\r\n'
+            "--pane-video 1 /media/dangling\\\r\n"
+            "\r\n"
+            "  \t \r\n"
+            "--future-option 'keep me' # why\r\n"
+            "--pane-video 1\r\n"
+            "--pane-video 1 '/media/b c.mp4'\r\n"
+            "--pane 2 'tail -F /var/log/syslog'\r\n"
+        )
+
+        parsed = kms_mosaic_web.parse_config_text(text)
+
+        self.assertEqual(parsed["pane_count"], 2)
+        self.assertEqual(parsed["pane_types"], ["mpv", "terminal"])
+        self.assertEqual(parsed["pane_video_paths"], [["/media/a.mp4", "/media/b c.mp4"], []])
+        self.assertEqual(parsed["pane_commands"], ["", "tail -F /var/log/syslog"])
+        self.assertEqual(
+            parsed["extra_lines"],
+            "# my notes\n"
+            "--pane-video 1 '/media/never closed.mp4\n"
+            '--pane-video 1 "/media/also open.mp4\n'
+            "--pane-video 1 /media/dangling\\\n"
+            "--future-option 'keep me' # why\n"
+            "--pane-video 1",
+        )
+
+    def test_panes_declared_out_of_order_keep_every_setting(self) -> None:
+        text = textwrap.dedent(
+            """
+            --pane-video 4 /media/four-a.mp4
+            --pane-video 1 /media/one.mp4
+            --pane-sync-group 3 wall
+            --pane-video 4 /media/four-b.mp4
+            --pane-count 2
+            --pane-count 5
+            --pane-mpv-opt 1 mute=yes
+            --pane 5 htop
+            --pane-watchdog 4 -3
+            --pane-watchdog 1 9
+            --pane-video 4 /media/four-c.mp4
+            """
+        ).strip()
+
+        parsed = kms_mosaic_web.parse_config_text(text)
+
+        self.assertEqual(parsed["pane_count"], 5)
+        self.assertEqual(parsed["pane_types"], ["mpv", "terminal", "mpv", "mpv", "terminal"])
+        self.assertEqual(parsed["pane_commands"], ["", "tail -F /var/log/syslog -n 500", "", "", "htop"])
+        self.assertEqual(
+            parsed["pane_video_paths"],
+            [["/media/one.mp4"], [], [], ["/media/four-a.mp4", "/media/four-b.mp4", "/media/four-c.mp4"], []],
+        )
+        self.assertEqual(parsed["pane_mpv_opts"], [["mute=yes"], [], [], [], []])
+        self.assertEqual(parsed["pane_sync_groups"], ["", "", "wall", "", ""])
+        self.assertEqual(parsed["pane_watchdogs"], [9, 0, 0, 0, 0])
+
+    def test_lowering_pane_count_drops_removed_pane_media(self) -> None:
+        text = textwrap.dedent(
+            """
+            --pane-video 1 /media/one.mp4
+            --pane-video 3 /media/dropped.mp4
+            --pane-count 2
+            --pane-video 1 /media/two.mp4
+            --pane-count 3
+            """
+        ).strip()
+
+        parsed = kms_mosaic_web.parse_config_text(text)
+
+        self.assertEqual(parsed["pane_count"], 3)
+        self.assertEqual(parsed["pane_types"], ["mpv", "terminal", "terminal"])
+        self.assertEqual(parsed["pane_video_paths"], [["/media/one.mp4", "/media/two.mp4"], [], []])
+
+    def test_legacy_options_mix_with_pane_media_and_web_state_comment(self) -> None:
+        text = textwrap.dedent(
+            """
+            --video '/media/main one.mp4' --video /media/main-two.mp4
+            --mpv-opt 'sub-font="Noto Sans"'
+            --pane-a 'btop --utf-force'
+            --pane-b "sh -c 'date; uptime'"
+            --pane-video 2 /media/side.mp4
+            --loop --shuffle # both
+            # kms_mosaic_web_state {"selected_role":1,"pane_type_settings":{"2":{"note":"a # b"}}}
+            # kms_mosaic_web_state {broken
+            """
+        ).strip()
+
+        parsed = kms_mosaic_web.parse_config_text(text)
+
+        self.assertEqual(parsed["pane_count"], 3)
+        self.assertEqual(parsed["pane_types"], ["mpv", "terminal", "mpv"])
+        self.assertEqual(
+            parsed["pane_video_paths"],
+            [["/media/main one.mp4", "/media/main-two.mp4"], [], ["/media/side.mp4"]],
+        )
+        self.assertEqual(parsed["pane_mpv_opts"], [['sub-font="Noto Sans"'], [], []])
+        self.assertEqual(parsed["pane_commands"], ["", "btop --utf-force", ""])
+        self.assertEqual(parsed["pane_type_settings"], [{}, {}, {"note": "a # b"}])
+        self.assertEqual(parsed["selected_pane"], 1)
+        self.assertTrue(parsed["flags"]["loop_file"])
+        self.assertTrue(parsed["flags"]["shuffle"])
+        self.assertEqual(parsed["extra_lines"], "# kms_mosaic_web_state {broken")
+
+    def test_inline_playlist_length_does_not_repeat_pane_list_copies(self) -> None:
+        for videos in (30, 3000):
+            text = "--pane-count 3\n" + "".join(
+                f"--pane-video {index % 3 + 1} '/media/clip {index}.mp4'\n" for index in range(videos)
+            )
+            with self.subTest(videos=videos), mock.patch.object(
+                kms_mosaic_web, "ensure_panes", wraps=kms_mosaic_web.ensure_panes
+            ) as ensure_panes:
+                parsed = kms_mosaic_web.parse_config_text(text)
+            self.assertEqual([len(paths) for paths in parsed["pane_video_paths"]], [videos // 3] * 3)
+            self.assertEqual(ensure_panes.call_count, 3)
+
+    def test_parsed_states_do_not_share_lists(self) -> None:
+        text = "--pane-video 1 /media/a.mp4\n--pane-video 1 /media/b.mp4\n--pane-mpv-opt 1 mute=yes"
+        first = kms_mosaic_web.parse_config_text(text)
+        first["pane_video_paths"][0].append("/media/changed.mp4")
+        first["pane_video_paths"][1].append("/media/other-pane.mp4")
+        first["pane_mpv_opts"][0].clear()
+        first["pane_commands"][1] = "changed"
+
+        second = kms_mosaic_web.parse_config_text(text)
+
+        self.assertEqual(second["pane_video_paths"], [["/media/a.mp4", "/media/b.mp4"], []])
+        self.assertEqual(second["pane_mpv_opts"], [["mute=yes"], []])
+        self.assertEqual(second["pane_commands"], ["", "tail -F /var/log/syslog -n 500"])
 
 
 if __name__ == "__main__":

@@ -351,7 +351,8 @@ def _write_pane_payload(state: dict[str, Any], index: int, payload: dict[str, An
 
 def _ensure_pane_media_slot(state: dict[str, Any], pane_index: int) -> None:
     state["pane_count"] = max(int(state["pane_count"]), pane_index + 1)
-    ensure_panes(state)
+    if len(state["pane_types"]) != state["pane_count"]:
+        ensure_panes(state)
     state["pane_types"][pane_index] = "mpv"
     state["pane_commands"][pane_index] = ""
 
@@ -658,6 +659,26 @@ def _normalize_loaded_state(state: dict[str, Any], web_state: dict[str, Any]) ->
     return normalized
 
 
+CONFIG_LINE_PIECES = re.compile(r"""([ \t]+)|([^ \t\r\n'"\\#]+)|'([^']*)'|"([^"\\]*)"|(.)""", re.S)
+
+
+def split_config_line(line: str) -> list[str]:
+    tokens: list[str] = []
+    token: str | None = None
+    for space, bare, single, double, other in CONFIG_LINE_PIECES.findall(line):
+        if other:
+            return shlex.split(line, comments=True, posix=True)
+        if space:
+            if token is not None:
+                tokens.append(token)
+                token = None
+        else:
+            token = (token or "") + (bare or single or double)
+    if token is not None:
+        tokens.append(token)
+    return tokens
+
+
 def parse_config_text(text: str) -> dict[str, Any]:
     state = empty_state()
     extra_lines: list[str] = []
@@ -675,7 +696,7 @@ def parse_config_text(text: str) -> dict[str, Any]:
                 extra_lines.append(raw_line)
             continue
         try:
-            tokens = shlex.split(raw_line, comments=True, posix=True)
+            tokens = split_config_line(raw_line)
         except ValueError:
             extra_lines.append(raw_line)
             continue
