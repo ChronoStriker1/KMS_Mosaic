@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
@@ -136,6 +137,32 @@ function extractFunction(source, name) {
   const inspectorSrc = extractFunction(html, "renderStudioInspector");
   assert.ok(inspectorSrc.includes('selectedPaneQueueField()'), "renderStudioInspector must bind #videoList input listener");
   assert.ok(html.includes('media.pause()') || html.includes('video.pause()') && html.includes('removeAttribute("src")'), "mouseleave must pause and unload hover preview video");
+}
+
+{
+  const harness = fs.readFileSync(path.join(root, "tests", "integration.test.html"), "utf8");
+  const updateSummarySrc = extractFunction(harness, "updateSummary");
+  const counts = {};
+  const ctx = {
+    testResults: {
+      a: { status: "pass" },
+      b: { status: "skip" },
+      c: { status: "warn" },
+      d: { status: "fail" },
+    },
+    document: {
+      getElementById: (id) => ({ set textContent(v) { counts[id] = v; } }),
+    },
+  };
+  vm.runInNewContext(`${updateSummarySrc}\nupdateSummary();`, ctx);
+  assert.equal(counts["total-tests"], 4);
+  assert.equal(counts["passed-count"], 1);
+  assert.equal(counts["failed-count"], 1);
+
+  assert.ok(harness.includes("String(noVideoLayout.visibleRoles[0]) === '1'"));
+  assert.ok(harness.includes("noTerminalLayout.visibleRoles.join(',') === '0,2'"));
+  assert.ok(harness.includes("!btn.closest('.test-suite')"));
+  assert.ok(harness.includes("if (suiteRunning) return;"));
 }
 
 console.log("web ui behaviors ok");

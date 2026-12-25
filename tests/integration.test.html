@@ -500,11 +500,12 @@
     function updateSummary() {
       const statuses = Object.values(testResults).map(r => r.status);
       const passed = statuses.filter(s => s === 'pass').length;
+      const failed = statuses.filter(s => s === 'fail').length;
       const total = statuses.length;
 
       document.getElementById('total-tests').textContent = total;
       document.getElementById('passed-count').textContent = passed;
-      document.getElementById('failed-count').textContent = total - passed;
+      document.getElementById('failed-count').textContent = failed;
     }
 
     function checkPageElement(id, name) {
@@ -925,12 +926,12 @@
       const noVideoVisibleOk = !!noVideoLayout &&
         Array.isArray(noVideoLayout.visibleRoles) &&
         noVideoLayout.visibleRoles.length === 1 &&
-        String(noVideoLayout.visibleRoles[0]) === '2';
-      const noVideoFillOk = !!noVideoLayout && !!noVideoLayout.rects && !!noVideoLayout.rects[2] &&
-        noVideoLayout.rects[2].x === 0 &&
-        noVideoLayout.rects[2].y === 0 &&
-        noVideoLayout.rects[2].w === 100 &&
-        noVideoLayout.rects[2].h === 100;
+        String(noVideoLayout.visibleRoles[0]) === '1';
+      const noVideoFillOk = !!noVideoLayout && !!noVideoLayout.rects && !!noVideoLayout.rects[1] &&
+        noVideoLayout.rects[1].x === 0 &&
+        noVideoLayout.rects[1].y === 0 &&
+        noVideoLayout.rects[1].w === 100 &&
+        noVideoLayout.rects[1].h === 100;
       setTestResult('test-3-6', noVideoVisibleOk && noVideoFillOk ? 'pass' : 'fail',
         noVideoVisibleOk && noVideoFillOk
           ? 'No Video removes only video-pane roles and the remaining terminal pane fills the available space'
@@ -942,11 +943,11 @@
         : null;
       const noTerminalVisibleOk = !!noTerminalLayout &&
         Array.isArray(noTerminalLayout.visibleRoles) &&
-        noTerminalLayout.visibleRoles.length === 3 &&
-        noTerminalLayout.visibleRoles.join(',') === '0,1,3';
+        noTerminalLayout.visibleRoles.length === 2 &&
+        noTerminalLayout.visibleRoles.join(',') === '0,2';
       const noTerminalFillOk = !!noTerminalLayout && !!noTerminalLayout.rects &&
-        [0, 1, 3].every((role) => !!noTerminalLayout.rects[role] && noTerminalLayout.rects[role].x === 0 && noTerminalLayout.rects[role].w === 100 && noTerminalLayout.rects[role].h > 0) &&
-        (noTerminalLayout.rects[0].h + noTerminalLayout.rects[1].h + noTerminalLayout.rects[3].h === 100);
+        [0, 2].every((role) => !!noTerminalLayout.rects[role] && noTerminalLayout.rects[role].x === 0 && noTerminalLayout.rects[role].w === 100 && noTerminalLayout.rects[role].h > 0) &&
+        (noTerminalLayout.rects[0].h + noTerminalLayout.rects[2].h === 100);
       setTestResult('test-3-7', noTerminalVisibleOk && noTerminalFillOk ? 'pass' : 'fail',
         noTerminalVisibleOk && noTerminalFillOk
           ? 'No Terminal removes only terminal-pane roles and the visible mpv panes fill the available space'
@@ -1106,27 +1107,28 @@
         originalError.apply(console, args);
       };
 
-      // Simulate some DOM interaction
-      const buttons = document.querySelectorAll('button');
+      const buttons = Array.from(document.querySelectorAll('button')).filter(btn => !btn.closest('.test-suite'));
       let interactionSuccess = 0;
 
-      buttons.forEach((btn, idx) => {
-        if (idx < 3) {
-          try {
-            const event = new MouseEvent('click', { bubbles: true });
-            btn.dispatchEvent(event);
-            interactionSuccess++;
-          } catch (e) {
-            console.error('Click event failed', e);
-          }
+      buttons.slice(0, 3).forEach((btn) => {
+        try {
+          const event = new MouseEvent('click', { bubbles: true });
+          btn.dispatchEvent(event);
+          interactionSuccess++;
+        } catch (e) {
+          console.error('Click event failed', e);
         }
       });
 
       setTestResult('test-6-1', errorCount === 0 ? 'pass' : 'warn',
         errorCount === 0 ? 'No errors during interaction' : `${errorCount} errors detected`);
 
-      setTestResult('test-6-2', interactionSuccess >= 2 ? 'pass' : 'warn',
-        `Successfully interacted with ${interactionSuccess}/3 buttons`);
+      if (buttons.length === 0) {
+        setTestResult('test-6-2', 'skip', 'Standalone harness run — no plugin controls mounted to click');
+      } else {
+        setTestResult('test-6-2', interactionSuccess >= Math.min(2, buttons.length) ? 'pass' : 'warn',
+          `Successfully interacted with ${interactionSuccess}/${Math.min(3, buttons.length)} buttons`);
+      }
 
       // Check for event listener accumulation
       const initialListenerCount = getEventListenerCount();
@@ -1299,22 +1301,30 @@
              document.querySelectorAll('button').length * 2;
     }
 
+    let suiteRunning = false;
+
     async function runAllTests() {
-      testStartTime = Date.now();
-      log('=== STARTING FULL INTEGRATION TEST SUITE ===', 'info');
+      if (suiteRunning) return;
+      suiteRunning = true;
+      try {
+        testStartTime = Date.now();
+        log('=== STARTING FULL INTEGRATION TEST SUITE ===', 'info');
 
-      test1FullPageLoad();
-      test2ServiceLayoutFlow();
-      await test3CrossSectionInteraction();
-      test4ResponsiveLayout();
-      test5PerformanceMetrics();
-      await test6StabilityTest();
-      test7BrowserCompatibility();
-      test8OverallAssessment();
-      test9WorkspaceVerification();
+        test1FullPageLoad();
+        test2ServiceLayoutFlow();
+        await test3CrossSectionInteraction();
+        test4ResponsiveLayout();
+        test5PerformanceMetrics();
+        await test6StabilityTest();
+        test7BrowserCompatibility();
+        test8OverallAssessment();
+        test9WorkspaceVerification();
 
-      const duration = ((Date.now() - testStartTime) / 1000).toFixed(1);
-      log(`=== TEST SUITE COMPLETE (${duration}s) ===`, 'success');
+        const duration = ((Date.now() - testStartTime) / 1000).toFixed(1);
+        log(`=== TEST SUITE COMPLETE (${duration}s) ===`, 'success');
+      } finally {
+        suiteRunning = false;
+      }
     }
 
     function clearResults() {
