@@ -12,7 +12,8 @@ SOURCES = ("app.c", "media.c", "runtime.c", "options.c", "layout.c", "ui.c", "pa
 NOOP_FUNCTIONS = """
     display_connector_monitor_name display_conn_type_str display_drm_set_mode display_egl_init
     display_gbm_init display_on_page_flip display_preflight_expect_dri_driver
-    display_preflight_expect_dri_driver_diag display_wait_for_page_flip display_warn_if_missing_dri
+    display_preflight_expect_dri_driver_diag display_wait_for_master display_wait_for_page_flip
+    display_warn_if_missing_dri
     drmGetRenderDeviceNameFromFd drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
     drmModeGetConnector drmModeSetCrtc display_page_flip
     eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
