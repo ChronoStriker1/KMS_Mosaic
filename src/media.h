@@ -33,6 +33,10 @@ typedef struct {
     unsigned int restart_count;
     bool file_loaded;
     bool sync_released;
+    mpv_node *queued;
+    int queued_next;
+    int queued_count;
+    int queued_cap;
 } media_ctx;
 
 bool media_should_use(const options_t *opt);

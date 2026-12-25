@@ -300,6 +300,80 @@ static void media_apply_options(media_ctx *m, const options_t *opt, const pane_m
     }
 }
 
+static mpv_node media_string_node(const char *str) {
+    return (mpv_node){.format = MPV_FORMAT_STRING, .u.string = strdup(str)};
+}
+
+static mpv_node media_list_node(mpv_format format) {
+    return (mpv_node){.format = format, .u.list = calloc(1, sizeof(mpv_node_list))};
+}
+
+static void media_node_put(mpv_node *node, const char *key, mpv_node value) {
+    mpv_node_list *list = node->u.list;
+    list->values = realloc(list->values, sizeof(mpv_node) * (list->num + 1));
+    list->values[list->num] = value;
+    if (key) {
+        list->keys = realloc(list->keys, sizeof(char *) * (list->num + 1));
+        list->keys[list->num] = strdup(key);
+    }
+    list->num++;
+}
+
+static void media_queue_command(media_ctx *m, mpv_node command) {
+    if (m->queued_count == m->queued_cap) {
+        m->queued_cap = m->queued_cap ? m->queued_cap * 2 : 64;
+        m->queued = realloc(m->queued, sizeof(mpv_node) * (size_t)m->queued_cap);
+    }
+    m->queued[m->queued_count++] = command;
+}
+
+static void media_queue_loadfile(media_ctx *m, const char *path, const char *flags, const mpv_node *options) {
+    mpv_node command = media_list_node(MPV_FORMAT_NODE_MAP);
+    media_node_put(&command, "name", media_string_node("loadfile"));
+    media_node_put(&command, "url", media_string_node(path));
+    media_node_put(&command, "flags", media_string_node(flags));
+    if (options) media_node_put(&command, "options", *options);
+    media_queue_command(m, command);
+}
+
+static void media_queue_line(media_ctx *m, const char *line) {
+    char *dup = strdup(line);
+    if (!dup) return;
+    char *p = (char *)trim(dup);
+    if (*p == '#' || *p == '\0') {
+        free(dup);
+        return;
+    }
+    char *bar = strchr(p, '|');
+    if (!bar) {
+        media_queue_loadfile(m, p, "append", NULL);
+    } else {
+        *bar = '\0';
+        mpv_node options = media_list_node(MPV_FORMAT_NODE_MAP);
+        for (char *tok = strtok(bar + 1, ","); tok; tok = strtok(NULL, ",")) {
+            char *kv = (char *)trim(tok);
+            char *eq = strchr(kv, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            media_node_put(&options, trim(kv), media_string_node(trim(eq + 1)));
+        }
+        media_queue_loadfile(m, p, "append", &options);
+    }
+    free(dup);
+}
+
+static void media_send_queued(media_ctx *m) {
+    while (m->queued_next < m->queued_count) {
+        int rc = mpv_command_node_async(m->mpv, 0, &m->queued[m->queued_next]);
+        if (rc == MPV_ERROR_EVENT_QUEUE_FULL) return;
+        if (rc < 0) fprintf(stderr, "warning: mpv refused a playlist command: %s\n", mpv_error_string(rc));
+        media_free_owned_node(&m->queued[m->queued_next++]);
+    }
+    free(m->queued);
+    m->queued = NULL;
+    m->queued_next = m->queued_count = m->queued_cap = 0;
+}
+
 static void media_load_inputs_source(media_ctx *m, const options_t *opt, const pane_media_config *pane_media) {
     const char *playlist_path = pane_media ? pane_media->playlist_path : opt->playlist_path;
     const char *playlist_ext = pane_media ? pane_media->playlist_ext : opt->playlist_ext;
@@ -307,8 +381,11 @@ static void media_load_inputs_source(media_ctx *m, const options_t *opt, const p
     int video_count = pane_media ? pane_media->video_count : opt->video_count;
 
     if (playlist_path) {
-        const char *cmd[] = {"loadlist", playlist_path, "replace", NULL};
-        mpv_command_async(m->mpv, 0, cmd);
+        mpv_node command = media_list_node(MPV_FORMAT_NODE_ARRAY);
+        media_node_put(&command, NULL, media_string_node("loadlist"));
+        media_node_put(&command, NULL, media_string_node(playlist_path));
+        media_node_put(&command, NULL, media_string_node("replace"));
+        media_queue_command(m, command);
     } else if (playlist_ext) {
         int loaded = 0;
         FILE *f = fopen(playlist_ext, "r");
@@ -318,7 +395,7 @@ static void media_load_inputs_source(media_ctx *m, const options_t *opt, const p
             ssize_t n;
             while ((n = getline(&line, &cap, f)) != -1) {
                 while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
-                mpv_append_line(m->mpv, line);
+                media_queue_line(m, line);
                 loaded++;
             }
             free(line);
@@ -327,66 +404,32 @@ static void media_load_inputs_source(media_ctx *m, const options_t *opt, const p
         if (loaded == 0) {
             fprintf(stderr, "warning: playlist-ext empty or unreadable: %s\n", playlist_ext);
         }
-    } else if (video_count > 0) {
+    } else {
         for (int vi = 0; vi < video_count; ++vi) {
             const video_item *item = &videos[vi];
+            const char *flags = vi == 0 ? "replace" : "append";
             if (item->nopts == 0) {
-                const char *mode = (vi == 0 ? "replace" : "append");
-                const char *cmd[] = {"loadfile", item->path, mode, NULL};
-                mpv_command_async(m->mpv, 0, cmd);
+                media_queue_loadfile(m, item->path, flags, NULL);
                 continue;
             }
-
-            mpv_node root;
-            memset(&root, 0, sizeof(root));
-            root.format = MPV_FORMAT_NODE_ARRAY;
-            root.u.list = malloc(sizeof(*root.u.list));
-            root.u.list->num = 0;
-            root.u.list->values = NULL;
-            root.u.list->keys = NULL;
-#define MEDIA_PUSH_STR(str) do { \
-    root.u.list->values = realloc(root.u.list->values, sizeof(mpv_node) * (root.u.list->num + 1)); \
-    root.u.list->values[root.u.list->num].format = MPV_FORMAT_STRING; \
-    root.u.list->values[root.u.list->num].u.string = strdup(str); \
-    root.u.list->num++; \
-} while (0)
-            MEDIA_PUSH_STR("loadfile");
-            MEDIA_PUSH_STR(item->path);
-            MEDIA_PUSH_STR(vi == 0 ? "replace" : "append");
-#undef MEDIA_PUSH_STR
-
-            mpv_node map;
-            memset(&map, 0, sizeof(map));
-            map.format = MPV_FORMAT_NODE_MAP;
-            map.u.list = malloc(sizeof(*map.u.list));
-            map.u.list->num = 0;
-            map.u.list->values = NULL;
-            map.u.list->keys = NULL;
+            mpv_node options = media_list_node(MPV_FORMAT_NODE_MAP);
             for (int oi = 0; oi < item->nopts; ++oi) {
                 const char *kv = item->opts[oi];
                 const char *eq = strchr(kv, '=');
                 if (!eq) continue;
-                size_t kl = (size_t)(eq - kv);
-                char *key = strndup(kv, kl);
-                const char *val = eq + 1;
-                map.u.list->values = realloc(map.u.list->values, sizeof(mpv_node) * (map.u.list->num + 1));
-                map.u.list->keys = realloc(map.u.list->keys, sizeof(char *) * (map.u.list->num + 1));
-                map.u.list->keys[map.u.list->num] = key;
-                map.u.list->values[map.u.list->num].format = MPV_FORMAT_STRING;
-                map.u.list->values[map.u.list->num].u.string = strdup(val);
-                map.u.list->num++;
+                char *key = strndup(kv, (size_t)(eq - kv));
+                media_node_put(&options, key, media_string_node(eq + 1));
+                free(key);
             }
-            root.u.list->values = realloc(root.u.list->values, sizeof(mpv_node) * (root.u.list->num + 1));
-            root.u.list->values[root.u.list->num] = map;
-            root.u.list->num++;
-            mpv_command_node_async(m->mpv, 0, &root);
-            media_free_owned_node(&root);
+            media_queue_loadfile(m, item->path, flags, &options);
         }
     }
     if (opt->shuffle) {
-        const char *cmd[] = {"playlist-shuffle", NULL};
-        mpv_command_async(m->mpv, 0, cmd);
+        mpv_node command = media_list_node(MPV_FORMAT_NODE_ARRAY);
+        media_node_put(&command, NULL, media_string_node("playlist-shuffle"));
+        media_queue_command(m, command);
     }
+    media_send_queued(m);
 }
 
 void media_handle_wakeup(media_ctx *m, bool debug, int *mpv_needs_render) {
@@ -430,6 +473,7 @@ void media_handle_wakeup(media_ctx *m, bool debug, int *mpv_needs_render) {
             if (media_handle_property_change(m, ev)) *mpv_needs_render = 1;
         }
     }
+    media_send_queued(m);
     int flags = mpv_render_context_update(m->mpv_gl);
     if (flags & MPV_RENDER_UPDATE_FRAME) {
         *mpv_needs_render = 1;
@@ -446,9 +490,10 @@ void media_handle_playlist_fifo(media_ctx *m, char *pfifo_buf, int *pfifo_len) {
         char *nl;
         while ((nl = strchr(start, '\n')) != NULL) {
             *nl = '\0';
-            mpv_append_line(m->mpv, start);
+            media_queue_line(m, start);
             start = nl + 1;
         }
+        media_send_queued(m);
         *pfifo_len = (int)(pfifo_buf + *pfifo_len - start);
         memmove(pfifo_buf, start, (size_t)*pfifo_len);
     } else if (r == 0) {
@@ -597,6 +642,10 @@ void media_shutdown(media_ctx *m) {
     m->mpv_gl = NULL;
     if (m->mpv) mpv_terminate_destroy(m->mpv);
     m->mpv = NULL;
+    for (int i = m->queued_next; i < m->queued_count; ++i) media_free_owned_node(&m->queued[i]);
+    free(m->queued);
+    m->queued = NULL;
+    m->queued_next = m->queued_count = m->queued_cap = 0;
     if (m->mpv_out) fclose(m->mpv_out);
     m->mpv_out = NULL;
     if (m->playlist_fifo_fd >= 0) close(m->playlist_fifo_fd);

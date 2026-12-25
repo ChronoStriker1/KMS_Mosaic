@@ -128,7 +128,6 @@ void push_video_opt(video_item *vi, const char *kv);
 void push_pane_mpv_opt(pane_media_config *pane_media, const char *kv);
 const char *trim(char *s);
 void parse_playlist_ext(options_t *opt, const char *file);
-void mpv_append_line(mpv_handle *mpv, const char *line);
 char **tokenize_file(const char *path, int *argc_out);
 int options_parse_cli(options_t *opt, int argc, char **argv, int *debug);
 void options_destroy(options_t *opt);
