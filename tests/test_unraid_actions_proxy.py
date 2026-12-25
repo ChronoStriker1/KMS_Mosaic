@@ -38,11 +38,10 @@ class UnraidActionsProxyTests(unittest.TestCase):
         self.assertNotIn("/api/monitors", src)
         self.assertIn("proxy_backend_request($method, $backend . $path, $body, $content_type)", src)
 
-    def test_state_changing_actions_require_post_and_csrf_token(self) -> None:
+    def test_state_changing_actions_require_post(self) -> None:
         src = ACTIONS_PHP.read_text(encoding="utf-8")
         page = PAGE_FILE.read_text(encoding="utf-8")
-        self.assertIn("function require_post_csrf(", src)
-        self.assertIn("hash_equals(", src)
+        self.assertIn("function require_post(", src)
         self.assertNotIn("array_merge($_GET, $_POST)", src)
         self.assertIn("method: 'POST'", page[page.index("async function kmsPost("):page.index("async function kmsRefreshStatus(")])
 

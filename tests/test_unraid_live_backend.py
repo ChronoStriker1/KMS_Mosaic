@@ -31,6 +31,21 @@ def free_port():
         return probe.getsockname()[1]
 
 
+UNRAID_PREPEND = """<?php
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+  $var = parse_ini_file('VAR_INI');
+  $csrf_token = $_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+  if ($csrf_token === null || !hash_equals($var['csrf_token'], $csrf_token)) {
+    http_response_code(403);
+    header('Content-Type: application/json');
+    exit(json_encode(['error' => 'wrong csrf_token']));
+  }
+  unset($_POST['csrf_token']);
+  unset($_SERVER['HTTP_X_CSRF_TOKEN']);
+}
+"""
+
+
 class OneShotCommandTests(unittest.TestCase):
     def run_with_fake_av(self, *args):
         with tempfile.TemporaryDirectory() as tmp:
@@ -76,6 +91,8 @@ class LiveBackendTests(unittest.TestCase):
         self.csrf_token = "TEST_CSRF_TOKEN_0123456789ABCDEF"
         self.var_ini = self.bin / "var.ini"
         self.var_ini.write_text(f'NAME="Tower"\ncsrf_token="{self.csrf_token}"\n', encoding="utf-8")
+        self.prepend = self.bin / "local_prepend.php"
+        self.prepend.write_text(UNRAID_PREPEND.replace("VAR_INI", str(self.var_ini)), encoding="utf-8")
         self.service_log = self.bin / "service.log"
         self.service_log.touch()
         self.write_script(
@@ -85,7 +102,6 @@ class LiveBackendTests(unittest.TestCase):
         )
         actions = (PACKAGE / "emhttp" / "plugins" / "kms.mosaic" / "include" / "actions.php").read_text(encoding="utf-8")
         actions = actions.replace('"/boot/config/plugins/{$plugin}/{$plugin}.cfg"', f'"{self.cfg}"')
-        actions = actions.replace("'/var/local/emhttp/var.ini'", f"'{self.var_ini}'")
         actions = actions.replace(
             '"/usr/local/emhttp/plugins/{$plugin}/scripts/kms_mosaic-service"',
             f'"{self.bin / "kms_mosaic-service"}"',
@@ -128,7 +144,7 @@ class LiveBackendTests(unittest.TestCase):
 
     def start_php(self, *options):
         self.php = self.spawn(
-            ["php", "-d", "display_errors=1", *options, "-S", f"127.0.0.1:{self.php_port}", "-t", str(self.tmp)],
+            ["php", "-d", "display_errors=1", "-d", f"auto_prepend_file={self.prepend}", *options, "-S", f"127.0.0.1:{self.php_port}", "-t", str(self.tmp)],
             self.php_port,
         )
 
