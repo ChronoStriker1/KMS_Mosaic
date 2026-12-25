@@ -1092,6 +1092,7 @@ function kmsRewriteBackendHtml(html) {
     .replaceAll('/api/webrtc-offer', `${kmsActionUrl}?action=backend_webrtc_offer`)
     .replaceAll('/api/webrtc-close', closePath)
     .replaceAll('/api/webrtc-keepalive', keepalivePath)
+    .replaceAll('/api/thumb.jpg?path=', `${kmsActionUrl}?action=backend_thumb&path=`)
     .replaceAll('/api/media?path=', `${kmsActionUrl}?action=backend_media&path=`);
 }
 

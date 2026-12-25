@@ -59,6 +59,10 @@ WEB_STATE_PREFIX = "# kms_mosaic_web_state "
 THUMB_CACHE_MAX_BYTES = 64 * 1024 * 1024
 THUMB_CACHE_MAX_FILES = 512
 THUMB_CACHE_MAX_AGE_SEC = 7 * 24 * 60 * 60
+THUMB_MAX_SIDE = 320
+THUMB_TIMEOUT_SEC = 15.0
+THUMB_RETRY_SEC = 600.0
+THUMB_IDLE_SEC = 30.0
 PREVIEW_PROFILES = {
     "quality": (33, 1080, 8000, 12000, 2000),
     "balanced": (33, 720, 5000, 8000, 1200),
@@ -3403,6 +3407,9 @@ HTML = r"""<!doctype html>
     let livePreviewUrl = null;
     let playlistDragIndex = null;
     let playlistPreviewObserver = null;
+    const playlistPreviewPending = new Set();
+    const PLAYLIST_PREVIEW_MAX_LOADS = 3;
+    let playlistPreviewLoads = 0;
     let previewFrameWidth = 16;
     let previewFrameHeight = 9;
     const previewProfileSelect = document.getElementById("previewProfile");
@@ -3879,6 +3886,12 @@ HTML = r"""<!doctype html>
       return `/api/media?path=${encodeURIComponent(value)}`;
     }
 
+    function thumbUrl(path) {
+      const value = String(path || "").trim();
+      if (!value || isRemoteMediaUrl(value)) return "";
+      return `/api/thumb.jpg?path=${encodeURIComponent(value)}`;
+    }
+
     function playlistThumbCacheKey(path, metrics) {
       return [
         "kmsmosaic-thumb-v2",
@@ -3988,7 +4001,7 @@ HTML = r"""<!doctype html>
         if (cached?.src) {
           return `<div class="playlist-thumb-media${quarterTurn ? " quarter-turn" : ""}"><img src="${cached.src}" alt="Preview for queue item ${index + 1}" loading="lazy"${mediaStyle} /></div>`;
         }
-        return `<div class="playlist-thumb-media${quarterTurn ? " quarter-turn" : ""}"><video data-preview-video="${index}" data-preview-path="${value.replace(/"/g, "&quot;")}" data-preview-src="${src}" muted playsinline preload="metadata"${mediaStyle}></video></div>`;
+        return `<div class="playlist-thumb-media${quarterTurn ? " quarter-turn" : ""}"><video data-preview-video="${index}" data-preview-path="${value.replace(/"/g, "&quot;")}" data-preview-src="${src}" data-preview-thumb="${thumbUrl(value)}" muted playsinline preload="metadata"${mediaStyle}></video></div>`;
       }
       return "";
     }
@@ -5755,12 +5768,7 @@ HTML = r"""<!doctype html>
       });
       playlistEditor.querySelectorAll("video[data-preview-video]").forEach((video) => {
         const seekToPreview = () => {
-          const path = video.dataset.previewPath || "";
-          const durationChip = video.closest(".playlist-item")?.querySelector(".playlist-duration-chip");
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            writeCachedPlaylistThumb(path, thumbMetrics, "", video.duration);
-            if (durationChip) durationChip.textContent = formatMediaDuration(video.duration);
-          }
+          if (Number.isFinite(video.duration) && video.duration > 0) showPlaylistDuration(video, video.duration);
           video.closest(".playlist-thumb")?.classList.remove("empty");
           if (!Number.isFinite(video.duration) || video.duration <= 0) return;
           try {
@@ -5785,17 +5793,61 @@ HTML = r"""<!doctype html>
       if (playlistPreviewObserver || typeof IntersectionObserver !== "function") return playlistPreviewObserver;
       playlistPreviewObserver = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const video = entry.target;
-          activatePlaylistPreviewVideo(video);
-          playlistPreviewObserver?.unobserve(video);
+          if (entry.isIntersecting) playlistPreviewPending.add(entry.target);
+          else playlistPreviewPending.delete(entry.target);
         });
+        loadPendingPlaylistPreviews();
       }, {
         root: null,
         rootMargin: "200px 0px",
         threshold: 0.01,
       });
       return playlistPreviewObserver;
+    }
+
+    function loadPendingPlaylistPreviews() {
+      for (const video of playlistPreviewPending) {
+        if (playlistPreviewLoads >= PLAYLIST_PREVIEW_MAX_LOADS) return;
+        playlistPreviewPending.delete(video);
+        playlistPreviewObserver?.unobserve(video);
+        if (!video.isConnected) continue;
+        playlistPreviewLoads += 1;
+        showServerThumb(video)
+          .catch(() => false)
+          .then((shown) => {
+            playlistPreviewLoads -= 1;
+            if (!shown && video.isConnected) activatePlaylistPreviewVideo(video);
+            loadPendingPlaylistPreviews();
+          });
+      }
+    }
+
+    function showPlaylistDuration(video, duration) {
+      writeCachedPlaylistThumb(video.dataset.previewPath || "", targetPlaylistMetrics(), "", duration);
+      const durationChip = video.closest(".playlist-item")?.querySelector(".playlist-duration-chip");
+      if (durationChip) durationChip.textContent = formatMediaDuration(duration);
+    }
+
+    async function showServerThumb(video) {
+      if (!video.dataset.previewThumb) return false;
+      const response = await fetch(video.dataset.previewThumb);
+      if (!response.ok) return false;
+      const image = document.createElement("img");
+      const imageUrl = URL.createObjectURL(await response.blob());
+      try {
+        image.src = imageUrl;
+        await image.decode();
+      } finally {
+        URL.revokeObjectURL(imageUrl);
+      }
+      if (!video.isConnected) return true;
+      const duration = Number(response.headers.get("X-Media-Duration"));
+      if (duration > 0) showPlaylistDuration(video, duration);
+      image.alt = `Preview for queue item ${Number(video.dataset.previewVideo) + 1}`;
+      image.draggable = false;
+      image.style.cssText = video.style.cssText;
+      video.replaceWith(image);
+      return true;
     }
 
     function activatePlaylistPreviewVideo(video) {
@@ -5813,7 +5865,8 @@ HTML = r"""<!doctype html>
     function observePlaylistPreviewVideo(video) {
       const observer = ensurePlaylistPreviewObserver();
       if (!observer) {
-        activatePlaylistPreviewVideo(video);
+        playlistPreviewPending.add(video);
+        loadPendingPlaylistPreviews();
         return;
       }
       observer.observe(video);
@@ -7158,6 +7211,139 @@ HTML = r"""<!doctype html>
 """
 
 
+def render_thumbnail(source: str) -> tuple[bytes, float]:
+    with open(source, "rb") as handle, av.open(handle, container_options={"protocol_whitelist": "none"}) as container:
+        stream = container.streams.best("video")
+        if stream is None:
+            raise ValueError("No video stream")
+        stream.codec_context.thread_count = 1
+        duration = (container.duration or 0) / av.time_base
+        target = (container.start_time or 0) / av.time_base + min(5.0, max(0.1, duration / 3))
+        frame = None
+        for backward in (False, True):
+            try:
+                container.seek(int(target * av.time_base), backward=backward)
+                frame = next(container.decode(stream), None)
+            except av.FFmpegError:
+                continue
+            if frame is not None:
+                break
+        if frame is None:
+            raise ValueError("No video frame")
+
+        width = frame.width * float(stream.sample_aspect_ratio or 1)
+        scale = min(1.0, THUMB_MAX_SIDE / max(width, frame.height))
+        still = frame.reformat(
+            width=max(2, round(width * scale / 2) * 2),
+            height=max(2, round(frame.height * scale / 2) * 2),
+            format="yuvj420p",
+        )
+        for _ in range(round(frame.rotation / 90) % 4):
+            graph = av.filter.Graph()
+            graph.link_nodes(
+                graph.add_buffer(width=still.width, height=still.height, format=still.format, time_base=Fraction(1, 25)),
+                graph.add("transpose", "cclock"),
+                graph.add("buffersink"),
+            ).configure()
+            graph.push(still)
+            still = graph.pull()
+
+        encoder = av.CodecContext.create("mjpeg", "w")
+        encoder.width, encoder.height, encoder.pix_fmt = still.width, still.height, "yuvj420p"
+        encoder.time_base = Fraction(1, 25)
+        encoder.options = {"qmin": "4", "qmax": "4"}
+        still.pts = 0
+        return b"".join(bytes(packet) for packet in [*encoder.encode(still), *encoder.encode(None)]), duration
+
+
+def run_thumbnail_worker() -> int:
+    for line in sys.stdin.buffer:
+        try:
+            data, duration = render_thumbnail(json.loads(line))
+            reply = data + f"\n{duration:.3f}".encode()
+        except Exception:
+            reply = b""
+        sys.stdout.buffer.write(f"{len(reply)}\n".encode() + reply)
+        sys.stdout.buffer.flush()
+    return 0
+
+
+class ThumbnailRenderer:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.process: subprocess.Popen[bytes] | None = None
+        self.idle_timer: threading.Timer | None = None
+        self.retry_at: dict[Path, float] = {}
+
+    def _failed_recently(self, dest: Path) -> bool:
+        return time.monotonic() < self.retry_at.get(dest, 0.0)
+
+    def render(self, source: Path, dest: Path) -> bytes:
+        if av is None or self._failed_recently(dest) or not self.lock.acquire(timeout=THUMB_TIMEOUT_SEC):
+            return b""
+        try:
+            if dest.exists():
+                return dest.read_bytes()
+            if self._failed_recently(dest):
+                return b""
+            data = self._ask_worker(source)
+            if data:
+                self._store(dest, data)
+            else:
+                self.retry_at[dest] = time.monotonic() + THUMB_RETRY_SEC
+            return data
+        finally:
+            self.lock.release()
+
+    def _ask_worker(self, source: Path) -> bytes:
+        if self.idle_timer is not None:
+            self.idle_timer.cancel()
+        watchdog = None
+        try:
+            if self.process is None or self.process.poll() is not None:
+                self.process = subprocess.Popen(
+                    ["nice", "-n", "19", sys.executable, __file__, "--thumbnail-worker"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            watchdog = threading.Timer(THUMB_TIMEOUT_SEC, self.process.kill)
+            watchdog.start()
+            self.process.stdin.write(json.dumps(str(source)).encode() + b"\n")
+            self.process.stdin.flush()
+            return self.process.stdout.read(int(self.process.stdout.readline()))
+        except (OSError, ValueError):
+            self._stop_worker()
+            return b""
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
+            self.idle_timer = threading.Timer(THUMB_IDLE_SEC, self.close)
+            self.idle_timer.daemon = True
+            self.idle_timer.start()
+
+    def _store(self, dest: Path, data: bytes) -> None:
+        part = dest.with_suffix(".part")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            part.write_bytes(data)
+            os.replace(part, dest)
+        except OSError:
+            part.unlink(missing_ok=True)
+
+    def _stop_worker(self) -> None:
+        if self.process is not None:
+            self.process.kill()
+            self.process.communicate()
+            self.process = None
+
+    def close(self) -> None:
+        with self.lock:
+            if self.idle_timer is not None:
+                self.idle_timer.cancel()
+            self._stop_worker()
+
+
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
@@ -7188,6 +7374,10 @@ class Handler(BaseHTTPRequestHandler):
     @property
     def templates(self) -> PaneTemplateManager:
         return self.server.templates  # type: ignore[attr-defined]
+
+    @property
+    def thumbnails(self) -> ThumbnailRenderer:
+        return self.server.thumbnails  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args: Any) -> None:
         cfg = getattr(self.server, "app_config", None)
@@ -7252,7 +7442,8 @@ class Handler(BaseHTTPRequestHandler):
         raise TimeoutError("Timed out waiting for preview frame")
 
     def _thumbnail_cache_path(self, source: Path) -> Path:
-        digest = hashlib.sha256(str(source).encode("utf-8")).hexdigest()
+        st = source.stat()
+        digest = hashlib.sha256(f"{source}\0{st.st_mtime_ns}\0{st.st_size}".encode("utf-8")).hexdigest()
         return self.app_config.thumb_cache_dir / f"{digest}.jpg"
 
     def _prune_thumbnail_cache(self) -> None:
@@ -7281,53 +7472,20 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             total_bytes += st.st_size
 
-    def _generate_thumbnail(self, source: Path, dest: Path) -> bool:
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            return False
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        fd, temp_path = tempfile.mkstemp(prefix=".kms_mosaic_thumb.", suffix=".jpg", dir=str(dest.parent))
-        os.close(fd)
-        try:
-            cmd = [
-                ffmpeg,
-                "-hide_banner",
-                "-loglevel", "error",
-                "-y",
-                "-ss", "5",
-                "-i", str(source),
-                "-frames:v", "1",
-                "-vf", "scale=320:-2:force_original_aspect_ratio=decrease",
-                "-q:v", "4",
-                temp_path,
-            ]
-            result = subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if result.returncode != 0 or not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
-                return False
-            os.replace(temp_path, dest)
-            return True
-        finally:
-            if os.path.exists(temp_path):
-                try:
-                    os.unlink(temp_path)
-                except OSError:
-                    pass
-
-    def _read_thumbnail(self, source_path: str) -> bytes | None:
+    def _read_thumbnail(self, source_path: str) -> bytes:
+        if not any(source_path in paths for paths in self._read_state()["pane_video_paths"]):
+            return b""
         source = Path(source_path)
         if not source.exists() or not source.is_file():
-            return None
+            return b""
         dest = self._thumbnail_cache_path(source)
-        src_mtime = source.stat().st_mtime_ns
-        cache_ok = dest.exists() and dest.stat().st_mtime_ns >= src_mtime and dest.stat().st_size > 0
-        if not cache_ok and not self._generate_thumbnail(source, dest):
-            return None
         try:
+            data = dest.read_bytes()
             os.utime(dest, None)
         except OSError:
-            pass
-        self._prune_thumbnail_cache()
-        return dest.read_bytes() if dest.exists() else None
+            data = self.thumbnails.render(source, dest)
+            self._prune_thumbnail_cache()
+        return data
 
     def _serve_media_file(self, source_path: str) -> None:
         source = Path(source_path)
@@ -7489,13 +7647,14 @@ class Handler(BaseHTTPRequestHandler):
             if not source_path:
                 self._send_json({"error": "Missing path"}, status=400)
                 return
-            data = self._read_thumbnail(source_path)
+            data, _, duration = self._read_thumbnail(source_path).rpartition(b"\n")
             if not data:
                 self._send_json({"error": "Thumbnail unavailable"}, status=404)
                 return
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Cache-Control", "max-age=300")
+            self.send_header("X-Media-Duration", duration.decode())
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -7663,6 +7822,7 @@ def parse_cli_args() -> argparse.Namespace:
     parser.add_argument("--print-html", action="store_true", help="Print the standalone HTML shell and exit")
     parser.add_argument("--write-state-json", help="Read a JSON file containing {state: ...}, write config, print updated JSON")
     parser.add_argument("--write-raw-json", help="Read a JSON file containing {raw_config: ...}, write config, print updated JSON")
+    parser.add_argument("--thumbnail-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verbose", "-v", action="store_true", help="Enable HTTP access logs and startup banner on stdout (quiet by default)")
     return parser.parse_args()
 
@@ -7684,6 +7844,8 @@ def parse_args() -> WebConfig:
 def main() -> int:
     cli = parse_cli_args()
     config_path = Path(cli.config)
+    if cli.thumbnail_worker:
+        return run_thumbnail_worker()
     if cli.print_html:
         print(HTML)
         return 0
@@ -7724,6 +7886,7 @@ def main() -> int:
     server.templates = PaneTemplateManager(app_config)  # type: ignore[attr-defined]
     server.scenes = SceneManager(app_config, server.history)  # type: ignore[attr-defined]
     server.health = HealthMonitor()  # type: ignore[attr-defined]
+    server.thumbnails = ThumbnailRenderer()  # type: ignore[attr-defined]
     server.webrtc.start()  # type: ignore[attr-defined]
     server.scenes.start()  # type: ignore[attr-defined]
     if app_config.verbose:
