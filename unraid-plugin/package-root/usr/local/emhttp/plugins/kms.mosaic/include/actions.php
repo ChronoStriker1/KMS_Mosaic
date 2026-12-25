@@ -127,6 +127,7 @@ function stream_backend_response($method, $url, $content_type = null) {
     'accept-ranges' => 'Accept-Ranges',
     'content-range' => 'Content-Range',
     'cache-control' => 'Cache-Control',
+    'x-media-duration' => 'X-Media-Duration',
   ];
   $status = 200;
   $header_lines = [];
@@ -137,7 +138,8 @@ function stream_backend_response($method, $url, $content_type = null) {
   curl_setopt($ch, CURLOPT_RETURNTRANSFER, false);
   curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
   curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
-  curl_setopt($ch, CURLOPT_TIMEOUT, 120);
+  curl_setopt($ch, CURLOPT_LOW_SPEED_LIMIT, 1);
+  curl_setopt($ch, CURLOPT_LOW_SPEED_TIME, 120);
   if ($headers) curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
   curl_setopt($ch, CURLOPT_HEADERFUNCTION, function($ch, $line) use (&$status, &$header_lines, &$sent_headers, $allowed_headers) {
     $trimmed = trim($line);
@@ -337,8 +339,14 @@ try {
     output_proxy_response($result, ['Content-Type']);
   }
 
+  if ($action === 'backend_thumb') {
+    $path = (string)($_GET['path'] ?? '');
+    stream_backend_response('GET', $backend . '/api/thumb.jpg?path=' . rawurlencode($path));
+  }
+
   if ($action === 'backend_media') {
     $path = (string)($_GET['path'] ?? '');
+    header('X-Accel-Buffering: no');
     stream_backend_response('GET', $backend . '/api/media?path=' . rawurlencode($path));
   }
 
