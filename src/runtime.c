@@ -76,7 +76,6 @@ bool runtime_init(runtime_state *rt, const options_t *opt, bool use_mpv, const m
         rt->pfds[runtime_pane_media_poll_index(opt, i)].events = POLLIN | POLLERR | POLLHUP;
         rt->pfds[runtime_pane_playlist_poll_index(opt, i)].events = POLLIN | POLLERR | POLLHUP;
     }
-    fcntl(0, F_SETFL, O_NONBLOCK);
     return true;
 }
 

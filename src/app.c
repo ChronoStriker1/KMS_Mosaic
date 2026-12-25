@@ -540,11 +540,10 @@ static bool app_config_watch_poll(config_watch *watch) {
 
     struct stat st;
     bool exists = stat(watch->path, &st) == 0;
-    bool changed = !watch->exists ||
-                   !exists ||
-                   watch->last_size != (exists ? st.st_size : 0) ||
-                   watch->last_mtime.tv_sec != (exists ? st.st_mtim.tv_sec : 0) ||
-                   watch->last_mtime.tv_nsec != (exists ? st.st_mtim.tv_nsec : 0);
+    bool changed = (watch->exists != exists) ||
+                   (exists && (watch->last_size != st.st_size ||
+                               watch->last_mtime.tv_sec != st.st_mtim.tv_sec ||
+                               watch->last_mtime.tv_nsec != st.st_mtim.tv_nsec));
     if (!changed) {
         watch->candidate_pending = false;
         return false;
@@ -723,7 +722,7 @@ static void app_handle_runtime_events(runtime_state *rt, ui_state *ui, const opt
     clock_gettime(CLOCK_MONOTONIC, &ts_now);
     bool was_fullscreen = ui->fullscreen;
     int was_fs_pane = ui->fs_pane;
-    ui_update_fs_cycle(ui, opt->pane_count, opt->fs_cycle_sec, ts_now.tv_sec + ts_now.tv_nsec / 1e9);
+    ui_update_fs_cycle(ui, opt, ts_now.tv_sec + ts_now.tv_nsec / 1e9);
     if (was_fullscreen != ui->fullscreen || was_fs_pane != ui->fs_pane) rt->render_dirty = true;
 
     if (use_mpv && (rt->pfds[RUNTIME_POLL_MPV_WAKEUP].revents & POLLIN)) {
@@ -892,16 +891,26 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
     char *hot_split_tree = NULL;
     media_decode_device decode = {.path = NULL, .fd = -1};
 
-    if (options_parse_cli(&opt, argc, argv, debug)) return 0;
+    int parse_rc = options_parse_cli(&opt, argc, argv, debug);
+    if (parse_rc != OPTIONS_PARSE_OK) {
+        options_destroy(&opt);
+        return parse_rc == OPTIONS_PARSE_HELP ? 0 : 1;
+    }
     term_pane_set_font_path(opt.font_path);
     if (!panes_init_runtime(&panes, opt.pane_count)) app_die("panes_init_runtime");
 
     d.fd = display_open_drm_card();
-    display_pick_connector_mode(&d, &opt, *debug, stop_flag);
     if (opt.list_connectors) {
+        d.res = drmModeGetResources(d.fd);
+        if (!d.res) app_die("drmModeGetResources");
         rc = app_list_connectors(&d);
-        goto cleanup;
+        drmModeFreeResources(d.res);
+        close(d.fd);
+        panes_destroy(&panes);
+        options_destroy(&opt);
+        return rc;
     }
+    display_pick_connector_mode(&d, &opt, *debug, stop_flag);
     display_wait_for_master(d.fd, stop_flag);
 
     display_warn_if_missing_dri();
@@ -982,6 +991,10 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
                 rt.transition_brightness = transition_fading_out ? (float)(1.0 - progress) : (float)progress;
                 rt.render_dirty = true;
             }
+        } else if (transition_fading_in) {
+            transition_fading_in = false;
+            rt.transition_brightness = 1.0f;
+            rt.render_dirty = true;
         }
         if (*debug && rt.frame < 5) fprintf(stderr, "Loop frame %ld start\n", rt.frame);
         app_snapshot_watch_poll(&snap_watch);

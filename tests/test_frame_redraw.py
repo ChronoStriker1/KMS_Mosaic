@@ -11,7 +11,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 NOOP_FUNCTIONS = """
     display_page_flip glClear glClearColor glColorMask
     glFinish glGetIntegerv glViewport mpv_render_context_render mpv_render_context_report_swap
-    osd_create osd_set_text panes_sync_layout render_gl_check render_gl_reset_state_2d
+    osd_create osd_set_font_px osd_set_text panes_sync_layout render_gl_check render_gl_reset_state_2d
     render_gl_write_current_rgba_frame
 """.split()
 PROBE = """

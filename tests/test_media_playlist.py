@@ -116,11 +116,12 @@ int main(int argc, char **argv) {
     if (!media_init_pane(&m, &opt, &pane, &decode, false)) return 3;
     if (argc > 3) {
         int writer = open(argv[3], O_WRONLY | O_NONBLOCK);
-        const char *lines = "# note\n/fifo/a\n/fifo/b| start = 7 , volume=0\n";
+        const char *lines = getenv("PROBE_FIFO_TEXT");
+        if (!lines) lines = "# note\n/fifo/a\n/fifo/b| start = 7 , volume=0\n";
         if (writer < 0 || write(writer, lines, strlen(lines)) < 0) return 4;
         char buffer[1024];
         int used = 0;
-        media_handle_playlist_fifo(&m, buffer, &used);
+        for (int pass = 0; pass < 4; ++pass) media_handle_playlist_fifo(&m, buffer, &used);
         close(writer);
     }
     int needs_render = 0;
@@ -180,8 +181,8 @@ class MediaPlaylistTests(unittest.TestCase):
         lines = self.run_probe(2500, fifo=True, PROBE_SHUFFLE="1").stdout.splitlines()
         self.assertEqual(
             lines[2499:],
-            ["loadfile /v/2499 append", "playlist-shuffle", "loadfile /fifo/a append",
-             "loadfile /fifo/b append start=7 volume=0"],
+            ["loadfile /v/2499 append", "playlist-shuffle", "loadfile /fifo/a append-play",
+             "loadfile /fifo/b append-play start=7 volume=0"],
         )
 
     def test_long_extended_playlist_file_loads_completely(self) -> None:
@@ -189,7 +190,13 @@ class MediaPlaylistTests(unittest.TestCase):
         playlist.write_text("# header\n\n" + "".join(f"/e/{i}|start=1\n" for i in range(2500)), encoding="utf-8")
         lines = self.run_probe(0, PROBE_EXT=str(playlist)).stdout.splitlines()
         self.assertEqual(len(lines), 2500)
-        self.assertEqual(lines[-1], "loadfile /e/2499 append start=1")
+        self.assertEqual(lines[0], "loadfile /e/0 append-play start=1")
+        self.assertEqual(lines[-1], "loadfile /e/2499 append-play start=1")
+
+    def test_overlong_fifo_line_does_not_jam_subsequent_entries(self) -> None:
+        overlong = ("a" * 1200) + "\n/fifo/after\n"
+        lines = self.run_probe(1, fifo=True, PROBE_FIFO_TEXT=overlong).stdout.splitlines()
+        self.assertIn("loadfile /fifo/after append-play", lines)
 
     def test_a_video_with_its_own_options_is_accepted(self) -> None:
         lines = self.run_probe(3, PROBE_OPTS="1").stdout.splitlines()

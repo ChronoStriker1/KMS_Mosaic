@@ -294,11 +294,16 @@ static uint32_t drm_fb_for_bo(int drm_fd, struct gbm_bo *bo) {
     return fb->fb_id;
 }
 
+static int g_drm_card_index = 0;
+
 int display_open_drm_card(void) {
     const char *candidates[] = {"/dev/dri/card0", "/dev/dri/card1", "/dev/dri/card2"};
     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
         int fd = open(candidates[i], O_RDWR | O_CLOEXEC);
-        if (fd >= 0) return fd;
+        if (fd >= 0) {
+            g_drm_card_index = (int)i;
+            return fd;
+        }
     }
     advise_no_drm();
     errno = ENODEV;
@@ -313,16 +318,26 @@ void display_warn_if_missing_dri(void) {
     if (!found) fprintf(stderr, "Warning: No standard DRI driver directories found.\nEGL/GBM may fail to create a surface. Ensure Mesa DRI drivers are installed.\n");
 }
 
-void display_preflight_expect_dri_driver(void) {
+static unsigned display_read_card_vendor(void) {
     unsigned vendor = 0;
-    FILE *vf = fopen("/sys/class/drm/card0/device/vendor", "r");
-    if (vf) { if (fscanf(vf, "%x", &vendor) != 1) vendor = 0; fclose(vf); }
+    char path[64];
+    snprintf(path, sizeof(path), "/sys/class/drm/card%d/device/vendor", g_drm_card_index);
+    FILE *vf = fopen(path, "r");
+    if (vf) {
+        if (fscanf(vf, "%x", &vendor) != 1) vendor = 0;
+        fclose(vf);
+    }
+    return vendor;
+}
+
+void display_preflight_expect_dri_driver(void) {
+    unsigned vendor = display_read_card_vendor();
     const char *vendor_name = "unknown", *expect_primary = NULL, *expect_alt = NULL;
     switch (vendor) {
         case 0x8086: vendor_name = "Intel"; expect_primary = "iris_dri.so"; expect_alt = "i965_dri.so"; break;
         case 0x1002: vendor_name = "AMD"; expect_primary = "radeonsi_dri.so"; expect_alt = "r600_dri.so"; break;
         case 0x10de: vendor_name = "NVIDIA"; expect_primary = "nouveau_dri.so"; break;
-        default: vendor_name = "Unknown"; expect_primary = ""; break;
+        default: return;
     }
     const char *paths[] = {"/usr/lib64/dri", "/usr/lib/x86_64-linux-gnu/dri", "/usr/lib/aarch64-linux-gnu/dri", NULL};
     int found = 0;
@@ -340,9 +355,7 @@ void display_preflight_expect_dri_driver(void) {
 }
 
 void display_preflight_expect_dri_driver_diag(void) {
-    unsigned vendor = 0;
-    FILE *vf = fopen("/sys/class/drm/card0/device/vendor", "r");
-    if (vf) { if (fscanf(vf, "%x", &vendor) != 1) vendor = 0; fclose(vf); }
+    unsigned vendor = display_read_card_vendor();
     fprintf(stderr, "Diag: GPU vendor: 0x%04x\n", vendor);
 }
 

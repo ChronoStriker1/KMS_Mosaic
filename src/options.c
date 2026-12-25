@@ -915,7 +915,7 @@ int options_parse_cli(options_t *opt, int argc, char **argv, int *debug) {
         else if (!strcmp(argv[i], "--panscan") && i + 1 < argc) opt->panscan = argv[++i];
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
             print_usage(argv[0]);
-            return 1;
+            return OPTIONS_PARSE_HELP;
         } else if (argv[i][0] != '-') {
             push_video(opt, argv[i]);
         } else {
