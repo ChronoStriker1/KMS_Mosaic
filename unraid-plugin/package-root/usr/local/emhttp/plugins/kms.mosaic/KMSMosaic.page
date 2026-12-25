@@ -2015,7 +2015,7 @@ async function kmsEnsureEmbeddedLoaded() {
       kmsInstallFetchShim();
       scripts.forEach((text) => {
         const script = document.createElement('script');
-        script.textContent = `(function() {\n${text}\n})();`;
+        script.textContent = `(function() {\n${text}\nkmsInstallEmbeddedRuntimeWrappers();\nif (typeof fillForm === 'function') fillForm = window.fillForm;\nif (typeof saveState === 'function') saveState = window.saveState;\n})();`;
         mount.appendChild(script);
       });
       kmsInstallWorkspaceHooks();
