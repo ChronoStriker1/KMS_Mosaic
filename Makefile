@@ -9,11 +9,12 @@ PKG_CFLAGS := $(shell pkg-config --cflags $(PKGS))
 PKG_LIBS   := $(shell pkg-config --libs   $(PKGS))
 
 SRC = src/kms_mosaic.c src/app.c src/options.c src/layout.c src/media.c src/display.c src/edid.c src/render_gl.c src/panes.c src/runtime.c src/frame.c src/ui.c src/term_pane.c src/term_font.c src/pty_reader.c src/osd.c src/font_util.c
+HDR = $(wildcard src/*.h)
 BIN = kms_mosaic
 
 all: $(BIN)
 
-$(BIN): $(SRC)
+$(BIN): $(SRC) $(HDR)
 	$(CC) $(CFLAGS) $(PKG_CFLAGS) -o $@ $(SRC) $(PKG_LIBS) $(LDFLAGS)
 
 clean:

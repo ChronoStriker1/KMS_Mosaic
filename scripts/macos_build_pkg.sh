@@ -226,5 +226,5 @@ EOS
 chmod +x "$ROOT_DIR/scripts/_container_build.sh"
 
 echo "Launching container $BASE_IMAGE (platform: $DOCKER_PLATFORM) to build Linux binary and .txz..."
-docker run --rm --platform="$DOCKER_PLATFORM" -v "$ROOT_DIR":/work "$BASE_IMAGE" /work/scripts/_container_build.sh
+docker run --rm --platform="$DOCKER_PLATFORM" -e STRIP_BIN="${STRIP_BIN:-0}" -v "$ROOT_DIR":/work "$BASE_IMAGE" /work/scripts/_container_build.sh
 echo "Done. See dist/ for the package."

@@ -87,6 +87,20 @@ class UnraidPluginMetadataTests(unittest.TestCase):
         self.assertNotIn("/main/dist/", manifest)
         self.assertIn(f"###{version}\n", manifest)
 
+    def test_plugin_remove_uninstalls_compositor_package(self) -> None:
+        manifest = PLUGIN_MANIFEST.read_text(encoding="utf-8")
+        remove_block = manifest[manifest.index('Method="remove"'):]
+        self.assertIn("removepkg kms_mosaic", remove_block)
+
+    def test_macos_build_script_forwards_strip_bin_to_container(self) -> None:
+        text = MACOS_BUILD.read_text(encoding="utf-8")
+        self.assertIn('-e STRIP_BIN="${STRIP_BIN:-0}"', text)
+
+    def test_makefile_rebuilds_binary_when_headers_change(self) -> None:
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("HDR = $(wildcard src/*.h)", makefile)
+        self.assertIn("$(BIN): $(SRC) $(HDR)", makefile)
+
 
 if __name__ == "__main__":
     unittest.main()

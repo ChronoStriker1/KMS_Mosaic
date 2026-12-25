@@ -194,6 +194,7 @@ echo ""
 <INLINE>
 <![CDATA[
 /usr/local/emhttp/plugins/kms.mosaic/scripts/kms_mosaic-service stop >/dev/null 2>&1 || true
+removepkg kms_mosaic >/dev/null 2>&1 || true
 rm -rf /usr/local/emhttp/plugins/kms.mosaic
 rm -f /usr/local/bin/kms_mosaic_web /usr/local/bin/kms_mosaic_web.py
 legacy_userscript="/boot/config/plugins/user.scripts/scripts/Start kms_mosaic"
