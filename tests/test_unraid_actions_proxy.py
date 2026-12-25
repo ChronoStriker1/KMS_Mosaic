@@ -15,10 +15,10 @@ class UnraidActionsProxyTests(unittest.TestCase):
         self.assertIn("if ($action === 'backend_media') {", src)
         self.assertIn("stream_backend_response('GET', $backend . '/api/media?path=' . rawurlencode($path));", src)
 
-    def test_backend_connectors_uses_wrapper_json_output(self) -> None:
+    def test_backend_connectors_falls_back_to_wrapper_json_output(self) -> None:
         src = ACTIONS_PHP.read_text(encoding="utf-8")
         self.assertIn("if ($action === 'backend_connectors') {", src)
-        self.assertIn("echo run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--dump-connectors']);", src)
+        self.assertIn("?? run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--dump-connectors']);", src)
 
     def test_backend_api_proxy_is_explicitly_allowlisted(self) -> None:
         src = ACTIONS_PHP.read_text(encoding="utf-8")

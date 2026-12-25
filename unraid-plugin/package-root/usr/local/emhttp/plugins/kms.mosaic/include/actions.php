@@ -4,6 +4,7 @@ $plugin = 'kms.mosaic';
 $cfg_file = "/boot/config/plugins/{$plugin}/{$plugin}.cfg";
 $service_script = "/usr/local/emhttp/plugins/{$plugin}/scripts/kms_mosaic-service";
 $web_wrapper = "/usr/local/bin/kms_mosaic_web";
+$web_source = "/usr/local/bin/kms_mosaic_web.py";
 
 function read_plugin_cfg_file($cfg_file) {
   $defaults = [
@@ -59,6 +60,50 @@ function run_web_wrapper_with_temp_json($web_wrapper, $config_path, $flag, $json
   } finally {
     @unlink($tmp);
   }
+}
+
+function request_live_backend($url, $timeout_ms, $body = null) {
+  $ch = curl_init($url);
+  curl_setopt_array($ch, [
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_PROXY => '',
+    CURLOPT_CONNECTTIMEOUT_MS => 1000,
+    CURLOPT_TIMEOUT_MS => $timeout_ms,
+  ]);
+  if ($body !== null) {
+    curl_setopt_array($ch, [
+      CURLOPT_POSTFIELDS => $body,
+      CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Expect:'],
+    ]);
+  }
+  $response = curl_exec($ch);
+  return $response !== false && curl_getinfo($ch, CURLINFO_RESPONSE_CODE) === 200 ? $response : null;
+}
+
+function run_live_backend($backend, $web_source, $config_path, $command, $body = null) {
+  if (!function_exists('curl_init') || !is_file($web_source)) return null;
+  $key = sha1(sha1_file($web_source) . "\n" . $config_path);
+  $base = "{$backend}/api/one-shot/{$key}";
+  if (request_live_backend("{$base}/key", 1000) !== $key) return null;
+  return request_live_backend("{$base}/{$command}", 30000, $body);
+}
+
+function write_config_atomic($config_path, $text) {
+  $dir = realpath(dirname($config_path));
+  $tmp = $dir === false ? false : @tempnam($dir, '.kms_mosaic.');
+  if ($tmp === false) return false;
+  $written = dirname($tmp) === $dir
+    && @file_put_contents($tmp, $text) === strlen($text)
+    && @rename($tmp, $config_path);
+  if (!$written) @unlink($tmp);
+  return $written;
+}
+
+function save_with_live_backend($backend, $web_source, $config_path, $command, $json_text) {
+  $result = run_live_backend($backend, $web_source, $config_path, $command, $json_text);
+  if ($result === null) return null;
+  [$output, $text] = explode("\n", $result, 2);
+  return write_config_atomic($config_path, $text) ? $output : null;
 }
 
 function proxy_backend_request($method, $url, $body = null, $content_type = null) {
@@ -291,43 +336,38 @@ try {
 
   if ($action === 'backend_html') {
     header('Content-Type: text/html; charset=utf-8');
-    echo run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--print-html']);
+    echo run_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'html')
+      ?? run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--print-html']);
     exit;
   }
 
   if ($action === 'backend_state') {
     header('Content-Type: application/json');
-    echo run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--dump-state']);
+    echo run_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'state')
+      ?? run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--dump-state']);
     exit;
   }
 
   if ($action === 'backend_connectors') {
     header('Content-Type: application/json');
-    echo run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--dump-connectors']);
+    echo run_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'connectors')
+      ?? run_web_wrapper($web_wrapper, $cfg['CONFIG_PATH'], ['--dump-connectors']);
     exit;
   }
 
   if ($action === 'backend_config') {
     header('Content-Type: application/json');
-    $json_payload = $_POST['payload'] ?? file_get_contents('php://input');
-    echo run_web_wrapper_with_temp_json(
-      $web_wrapper,
-      $cfg['CONFIG_PATH'],
-      '--write-state-json',
-      (string)$json_payload
-    );
+    $json_payload = (string)($_POST['payload'] ?? file_get_contents('php://input'));
+    echo save_with_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'config', $json_payload)
+      ?? run_web_wrapper_with_temp_json($web_wrapper, $cfg['CONFIG_PATH'], '--write-state-json', $json_payload);
     exit;
   }
 
   if ($action === 'backend_raw_config') {
     header('Content-Type: application/json');
-    $json_payload = $_POST['payload'] ?? file_get_contents('php://input');
-    echo run_web_wrapper_with_temp_json(
-      $web_wrapper,
-      $cfg['CONFIG_PATH'],
-      '--write-raw-json',
-      (string)$json_payload
-    );
+    $json_payload = (string)($_POST['payload'] ?? file_get_contents('php://input'));
+    echo save_with_live_backend($backend, $web_source, $cfg['CONFIG_PATH'], 'raw_config', $json_payload)
+      ?? run_web_wrapper_with_temp_json($web_wrapper, $cfg['CONFIG_PATH'], '--write-raw-json', $json_payload);
     exit;
   }
 
