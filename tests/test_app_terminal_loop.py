@@ -12,7 +12,8 @@ SOURCES = ("app.c", "media.c", "runtime.c", "options.c", "layout.c", "ui.c", "pa
 NOOP_FUNCTIONS = """
     display_connector_monitor_name display_conn_type_str display_drm_set_mode display_egl_init
     display_gbm_init display_on_page_flip display_preflight_expect_dri_driver
-    display_preflight_expect_dri_driver_diag display_wait_for_page_flip display_warn_if_missing_dri
+    display_preflight_expect_dri_driver_diag display_wait_for_master display_wait_for_page_flip
+    display_warn_if_missing_dri
     drmGetRenderDeviceNameFromFd drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
     drmModeGetConnector drmModeSetCrtc display_page_flip
     eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
@@ -44,7 +45,7 @@ PROBE = """
     #include "frame.h"
 
     static volatile sig_atomic_t stop_flag;
-    static int flood, created, frames, polls, parses[2];
+    static int flood, unchanged, created, frames, polls, parses[2];
     static double pass_budget, longest_pass_budget;
     static int wake[2];
 
@@ -83,7 +84,7 @@ PROBE = """
         pass_budget += budget_ms;
         eventfd_read(wake[pane], &ignored);
         if (flood && pane == 0) eventfd_write(wake[0], 1);
-        return true;
+        return !unchanged;
     }
 
     void frame_render(const options_t *opt, runtime_state *rt, render_gl_ctx *rg, media_ctx *m, media_ctx *pane_media,
@@ -92,12 +93,13 @@ PROBE = """
                       int logical_h, int fb_w, int fb_h, int screen_w, int screen_h, const int *pane_font_px,
                       bool use_mpv, bool debug, const char *snapshot_path, int snapshot_max_edge,
                       bool *snapshot_written) {
-        (void)opt, (void)rt, (void)rg, (void)m, (void)pane_media, (void)d, (void)e, (void)panes, (void)ui;
+        (void)opt, (void)rt, (void)rg, (void)m, (void)pane_media, (void)d, (void)e, (void)panes;
         (void)slot_layouts, (void)pane_layouts, (void)pane_count, (void)logical_w, (void)logical_h, (void)fb_w;
         (void)fb_h, (void)screen_w, (void)screen_h, (void)pane_font_px, (void)use_mpv, (void)debug;
         (void)snapshot_path, (void)snapshot_max_edge, (void)snapshot_written;
         ++frames;
-        g->in_flight = 1;
+        ui->layout_reinit_countdown = 0;
+        g->in_flight = !unchanged;
         eventfd_write(wake[0], 1);
         eventfd_write(wake[1], 1);
     }
@@ -119,6 +121,7 @@ PROBE = """
     int main(int argc, char **argv) {
         int debug = 0;
         flood = getenv("PROBE_FLOOD") != NULL;
+        unchanged = getenv("PROBE_UNCHANGED") != NULL;
         int rc = app_run(argc, argv, &debug, &stop_flag);
         printf("frames=%d polls=%d first=%d second=%d budget=%.1f\\n",
                frames, polls, parses[0], parses[1], longest_pass_budget);
@@ -176,6 +179,11 @@ class AppTerminalLoopTests(unittest.TestCase):
         self.assertGreater(seen["first"], 10)
         self.assertEqual(seen["second"], 1)
         self.assertLessEqual(seen["budget"], 20.0)
+
+    def test_wakeup_without_new_output_does_not_redraw(self) -> None:
+        seen = self.run_loop(PROBE_UNCHANGED="1")
+        self.assertEqual((seen["first"], seen["second"]), (1, 1))
+        self.assertEqual(seen["frames"], 1)
 
 
 if __name__ == "__main__":

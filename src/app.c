@@ -707,11 +707,12 @@ static int app_poll_timeout_ms(const config_watch *cfg_watch, const snapshot_wat
 
 static bool app_poll_panes(const runtime_state *rt, const pane_runtime *panes) {
     int ready = 0;
+    bool changed = false;
     for (int i = 0; i < panes->count; ++i) ready += runtime_pane_ready(rt, i);
     for (int i = 0; i < panes->count; ++i) {
-        if (runtime_pane_ready(rt, i)) (void)term_pane_poll(panes_get_term(panes, i), APP_PANE_PARSE_MS / ready);
+        if (runtime_pane_ready(rt, i)) changed |= term_pane_poll(panes_get_term(panes, i), APP_PANE_PARSE_MS / ready);
     }
-    return ready > 0;
+    return changed;
 }
 
 static void app_handle_runtime_events(runtime_state *rt, ui_state *ui, const options_t *opt, media_ctx *m,
