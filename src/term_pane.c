@@ -19,12 +19,14 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 
 #define TERM_PANE_MAX_DIRTY_RANGES 16
+#define TERM_PANE_INPUT_SLICE 256
 
 typedef struct {
     uint32_t cp;
@@ -58,6 +60,8 @@ struct term_pane {
     VTermScreen *vts;
     int pty_master;
     pty_reader *reader;
+    const char *backlog;
+    size_t backlog_len;
     pid_t child_pid;
     bool dirty;
 
@@ -777,9 +781,6 @@ static void update_damaged_rows(term_pane *tp) {
         return;
     }
     VTermScreenCell *row_cells = tp->row_cells;
-    tp->surface.dirty_count = 0;
-    tp->surface.dirty_y0 = tp->surface.tex_h;
-    tp->surface.dirty_y1 = 0;
     for (int i = 0; i < tp->pending_dirty_count; i++) {
         int start_row = tp->pending_dirty[i].start_row;
         int end_row = tp->pending_dirty[i].end_row;
@@ -798,33 +799,50 @@ static void update_damaged_rows(term_pane *tp) {
     tp->pending_dirty_count = 0;
 }
 
-bool term_pane_poll(term_pane *tp) {
+static size_t utf8_complete_len(const char *buf, size_t len) {
+    for (size_t back = 1; back <= 3 && back <= len; ++back) {
+        unsigned char c = (unsigned char)buf[len - back];
+        if ((c & 0xC0) == 0x80) continue;
+        size_t need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        return need > back ? len - back : len;
+    }
+    return len;
+}
+
+static void term_pane_feed(term_pane *tp, const char *buf, size_t len) {
+    size_t complete = utf8_complete_len(buf, len);
+    if (complete > 0) vterm_input_write(tp->vt, buf, complete);
+    if (complete < len) vterm_input_write(tp->vt, buf + complete, len - complete);
+}
+
+static double term_pane_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+bool term_pane_poll(term_pane *tp, double budget_ms) {
     bool changed = false;
-    const char *output;
-    size_t output_len = pty_reader_take(tp->reader, &output);
-    if (output_len > 0) {
-        // Feed program output into the terminal emulator
-        vterm_input_write(tp->vt, output, output_len);
+    if (tp->backlog_len == 0) tp->backlog_len = pty_reader_take(tp->reader, &tp->backlog);
+    double deadline = term_pane_now_ms() + budget_ms;
+    while (tp->backlog_len > 0) {
+        size_t n = tp->backlog_len < TERM_PANE_INPUT_SLICE ? tp->backlog_len : TERM_PANE_INPUT_SLICE;
+        term_pane_feed(tp, tp->backlog, n);
+        tp->backlog += n;
+        tp->backlog_len -= n;
         changed = true;
+        if (term_pane_now_ms() >= deadline) break;
+    }
+    if (tp->backlog_len > 0) {
+        pty_reader_wake(tp->reader);
+        return changed;
     }
     // Check if child exited and respawn if needed
-    if (tp->child_pid > 0) {
+    if (tp->child_pid > 0 && pty_reader_finished(tp->reader)) {
         int status=0; pid_t r = waitpid(tp->child_pid, &status, WNOHANG);
         if (r == tp->child_pid) {
             term_pane_respawn(tp);
             changed = true;
-        }
-    }
-    if (changed) {
-        // Flush libvterm damage callbacks, then redraw only those rows.
-        if (tp->vts) vterm_screen_flush_damage(tp->vts);
-        if (tp->pending_full_rebuild) {
-            rebuild_surface(tp);
-        } else {
-            update_damaged_rows(tp);
-            if (tp->surface.dirty_count == 0) {
-                tp->surface.dirty = false;
-            }
         }
     }
     return changed;
@@ -849,6 +867,7 @@ void term_pane_respawn(term_pane *tp) {
     }
     pty_reader_stop(tp->reader);
     tp->reader = NULL;
+    tp->backlog_len = 0;
     if (tp->pty_master>=0) { close(tp->pty_master); tp->pty_master = -1; }
     if (tp->use_shell_cmd) {
         tp->child_pid = spawn_pty_shell(tp->shell_cmd ? tp->shell_cmd : "/bin/sh", &tp->pty_master);
@@ -869,6 +888,9 @@ void term_pane_respawn(term_pane *tp) {
 }
 
 void term_pane_render(term_pane *tp, int fb_w, int fb_h) {
+    vterm_screen_flush_damage(tp->vts);
+    if (tp->pending_full_rebuild) rebuild_surface(tp);
+    else if (tp->pending_dirty_count > 0) update_damaged_rows(tp);
     // Upload pane pixels; keep simple and robust across layout changes
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);

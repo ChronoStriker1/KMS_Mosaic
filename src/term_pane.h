@@ -21,7 +21,7 @@ void term_pane_respawn(term_pane *tp);
 void term_pane_resize(term_pane *tp, const pane_layout *layout);
 
 // Pump PTY -> libvterm; returns true if screen content changed
-bool term_pane_poll(term_pane *tp);
+bool term_pane_poll(term_pane *tp, double budget_ms);
 int term_pane_get_fd(const term_pane *tp);
 
 // Render cached screen to OpenGL (upload texture when dirty)

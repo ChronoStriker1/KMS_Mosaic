@@ -37,6 +37,8 @@
 #include "runtime.h"
 #include "ui.h"
 
+#define APP_PANE_PARSE_MS 8.0
+
 typedef struct {
     int fb_w;
     int fb_h;
@@ -46,7 +48,6 @@ typedef struct {
     int screen_h;
     int pane_count;
     int *pane_font_px;
-    bool *pane_ready;
     pane_layout *slot_layouts;
     pane_layout *pane_layouts;
 } app_scene;
@@ -169,20 +170,17 @@ static bool app_scene_init(app_scene *scene, int pane_count) {
     memset(scene, 0, sizeof(*scene));
     scene->pane_count = pane_count;
     scene->pane_font_px = calloc((size_t)pane_count, sizeof(*scene->pane_font_px));
-    scene->pane_ready = calloc((size_t)pane_count, sizeof(*scene->pane_ready));
     scene->slot_layouts = calloc((size_t)(KMS_MOSAIC_SLOT_PANE_BASE + pane_count), sizeof(*scene->slot_layouts));
     scene->pane_layouts = calloc((size_t)pane_count, sizeof(*scene->pane_layouts));
-    return scene->pane_font_px && scene->pane_ready && scene->slot_layouts && scene->pane_layouts;
+    return scene->pane_font_px && scene->slot_layouts && scene->pane_layouts;
 }
 
 static void app_scene_destroy(app_scene *scene) {
     if (!scene) return;
     free(scene->pane_font_px);
-    free(scene->pane_ready);
     free(scene->slot_layouts);
     free(scene->pane_layouts);
     scene->pane_font_px = NULL;
-    scene->pane_ready = NULL;
     scene->slot_layouts = NULL;
     scene->pane_layouts = NULL;
     scene->pane_count = 0;
@@ -707,14 +705,13 @@ static int app_poll_timeout_ms(const config_watch *cfg_watch, const snapshot_wat
     return (int)(remaining_ms + 0.999);
 }
 
-static bool app_collect_pane_ready(const options_t *opt, const runtime_state *rt,
-                                   bool *pane_ready) {
-    bool any_ready = false;
-    for (int i = 0; i < opt->pane_count; ++i) {
-        pane_ready[i] = !opt->no_panes && runtime_pane_ready(rt, i);
-        any_ready = any_ready || pane_ready[i];
+static bool app_poll_panes(const runtime_state *rt, const pane_runtime *panes) {
+    int ready = 0;
+    for (int i = 0; i < panes->count; ++i) ready += runtime_pane_ready(rt, i);
+    for (int i = 0; i < panes->count; ++i) {
+        if (runtime_pane_ready(rt, i)) (void)term_pane_poll(panes_get_term(panes, i), APP_PANE_PARSE_MS / ready);
     }
-    return any_ready;
+    return ready > 0;
 }
 
 static void app_handle_runtime_events(runtime_state *rt, ui_state *ui, const options_t *opt, media_ctx *m,
@@ -1023,7 +1020,6 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
         }
         app_snapshot_watch_poll(&snap_watch);
 
-        if (app_collect_pane_ready(&opt, &rt, scene.pane_ready)) rt.render_dirty = true;
         if (app_update_layout(&opt, &ui, &panes, &scene, *debug)) rt.render_dirty = true;
         bool snapshot_written = false;
         const char *snapshot_path = NULL;
@@ -1038,10 +1034,11 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
             frame_render(&opt, &rt, &rg, &m, pane_media, &d, &g, &e, &panes, &ui,
                          scene.slot_layouts, scene.pane_layouts, scene.pane_count, scene.logical_w, scene.logical_h,
                          scene.fb_w, scene.fb_h, scene.screen_w, scene.screen_h, scene.pane_font_px,
-                         use_mpv, scene.pane_ready, *debug,
+                         use_mpv, *debug,
                          snapshot_path, app_snapshot_watch_max_edge(&snap_watch), &snapshot_written);
             rt.render_dirty = ui.layout_reinit_countdown > 0;
         }
+        if (app_poll_panes(&rt, &panes)) rt.render_dirty = true;
         if (snapshot_written) {
             if (snap_watch.request_pending) snap_watch.request_pending = false;
             if (snap_watch.stream_active) {

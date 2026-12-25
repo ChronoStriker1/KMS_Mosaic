@@ -117,6 +117,17 @@ int pty_reader_wake_fd(const pty_reader *r) {
     return r ? r->wake_fd : -1;
 }
 
+void pty_reader_wake(pty_reader *r) {
+    eventfd_write(r->wake_fd, 1);
+}
+
+bool pty_reader_finished(pty_reader *r) {
+    pthread_mutex_lock(&r->lock);
+    bool finished = r->closed && r->fill_len == 0;
+    pthread_mutex_unlock(&r->lock);
+    return finished;
+}
+
 size_t pty_reader_take(pty_reader *r, const char **data) {
     eventfd_t ignored;
     eventfd_read(r->wake_fd, &ignored);

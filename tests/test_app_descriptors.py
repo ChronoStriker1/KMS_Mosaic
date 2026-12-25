@@ -24,7 +24,7 @@ NOOP_FUNCTIONS = """
     mpv_request_log_messages mpv_set_option_string mpv_set_wakeup_callback mpv_terminate_destroy mpv_wait_event
     panes_apply_layout_mode_alpha panes_compute_font_sizes panes_create panes_destroy panes_get_term
     render_gl_blit_rt_to_screen render_gl_clear_color render_gl_destroy render_gl_ensure_rt
-    term_pane_respawn term_pane_set_font_path opendir
+    term_pane_poll term_pane_respawn term_pane_set_font_path opendir
 """.split()
 
 
