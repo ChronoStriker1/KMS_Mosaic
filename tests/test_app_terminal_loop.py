@@ -45,7 +45,8 @@ PROBE = """
     #include "frame.h"
 
     static volatile sig_atomic_t stop_flag;
-    static int flood, unchanged, created, frames, polls, parses[2];
+    static int flood, unchanged, created, frames, full_redraws, polls, parses[2];
+    static const char *edit_config;
     static double pass_budget, longest_pass_budget;
     static int wake[2];
 
@@ -98,6 +99,13 @@ PROBE = """
         (void)fb_h, (void)screen_w, (void)screen_h, (void)pane_font_px, (void)use_mpv, (void)debug;
         (void)snapshot_path, (void)snapshot_max_edge, (void)snapshot_written;
         ++frames;
+        full_redraws += ui->full_redraw;
+        ui->full_redraw = false;
+        if (frames == 1 && edit_config) {
+            FILE *config = fopen(edit_config, "w");
+            fputs("--layout row\\n", config);
+            fclose(config);
+        }
         ui->layout_reinit_countdown = 0;
         g->in_flight = !unchanged;
         eventfd_write(wake[0], 1);
@@ -109,7 +117,7 @@ PROBE = """
         struct timespec now, timeout = {.tv_sec = timeout_ms / 1000, .tv_nsec = timeout_ms % 1000 * 1000000L};
         clock_gettime(CLOCK_MONOTONIC, &now);
         double sec = now.tv_sec + now.tv_nsec / 1e9;
-        if (stop_at == 0) stop_at = sec + 0.5;
+        if (stop_at == 0) stop_at = sec + (edit_config ? 2.5 : 0.5);
         if (sec >= stop_at) stop_flag = 1;
         if (pass_budget > longest_pass_budget) longest_pass_budget = pass_budget;
         pass_budget = 0;
@@ -122,9 +130,10 @@ PROBE = """
         int debug = 0;
         flood = getenv("PROBE_FLOOD") != NULL;
         unchanged = getenv("PROBE_UNCHANGED") != NULL;
+        edit_config = getenv("PROBE_EDIT_CONFIG");
         int rc = app_run(argc, argv, &debug, &stop_flag);
-        printf("frames=%d polls=%d first=%d second=%d budget=%.1f\\n",
-               frames, polls, parses[0], parses[1], longest_pass_budget);
+        printf("frames=%d full=%d polls=%d first=%d second=%d budget=%.1f\\n",
+               frames, full_redraws, polls, parses[0], parses[1], longest_pass_budget);
         return rc;
     }
 """
@@ -156,12 +165,12 @@ class AppTerminalLoopTests(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
-    def run_loop(self, **env: str) -> dict[str, float]:
+    def run_loop(self, config: str = "--no-config", **env: str) -> dict[str, float]:
         quiet_stdin, writer = os.pipe()
         self.addCleanup(os.close, writer)
         self.addCleanup(os.close, quiet_stdin)
         result = subprocess.run(
-            [str(self.binary), "--no-config", "--no-video", "--pane-count", "2", "--pane-a", "a", "--pane-b", "b"],
+            [str(self.binary), *config.split(), "--no-video", "--pane-count", "2", "--pane-a", "a", "--pane-b", "b"],
             stdin=quiet_stdin, capture_output=True, text=True, timeout=20,
             env={**os.environ, "KMS_MOSAIC_CONTROL_REQUEST": f"{self._tmp.name}/control.request", **env},
         )
@@ -184,6 +193,12 @@ class AppTerminalLoopTests(unittest.TestCase):
         seen = self.run_loop(PROBE_UNCHANGED="1")
         self.assertEqual((seen["first"], seen["second"]), (1, 1))
         self.assertEqual(seen["frames"], 1)
+
+    def test_layout_change_redraws_every_pane(self) -> None:
+        config = pathlib.Path(self._tmp.name) / "wall.conf"
+        config.write_text("--layout stack\n", encoding="utf-8")
+        seen = self.run_loop(f"--config {config}", PROBE_UNCHANGED="1", PROBE_EDIT_CONFIG=str(config))
+        self.assertEqual((seen["frames"], seen["full"]), (2, 2))
 
 
 if __name__ == "__main__":

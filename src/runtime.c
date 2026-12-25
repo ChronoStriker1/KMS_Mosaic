@@ -41,9 +41,9 @@ bool runtime_init(runtime_state *rt, const options_t *opt, bool use_mpv, const m
     rt->pfds = calloc((size_t)rt->nfds, sizeof(*rt->pfds));
     if (!rt->pfds) return false;
     rt->pane_mpv_needs_render = calloc((size_t)opt->pane_count, sizeof(*rt->pane_mpv_needs_render));
-    if (!rt->pane_mpv_needs_render) {
-        free(rt->pfds);
-        rt->pfds = NULL;
+    rt->pane_drawn_at = calloc((size_t)opt->pane_count, sizeof(*rt->pane_drawn_at));
+    if (!rt->pane_mpv_needs_render || !rt->pane_drawn_at) {
+        runtime_destroy(rt);
         return false;
     }
     rt->running = true;
@@ -107,6 +107,8 @@ void runtime_destroy(runtime_state *rt) {
     if (!rt) return;
     free(rt->pane_mpv_needs_render);
     rt->pane_mpv_needs_render = NULL;
+    free(rt->pane_drawn_at);
+    rt->pane_drawn_at = NULL;
     free(rt->pfds);
     rt->pfds = NULL;
     rt->nfds = 0;

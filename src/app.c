@@ -816,6 +816,7 @@ static bool app_update_layout(const options_t *opt, ui_state *ui, pane_runtime *
         if (v >= 0 && v <= 30) default_frames = v;
     }
     ui->layout_reinit_countdown = default_frames;
+    ui->full_redraw = true;
     if (debug) {
         int perm0 = opt->pane_count > 0 ? ui->perm[0] : -1;
         int perm1 = opt->pane_count > 1 ? ui->perm[1] : -1;
@@ -981,7 +982,7 @@ int app_run(int argc, char **argv, int *debug, volatile sig_atomic_t *stop_flag)
                 rt.render_dirty = true;
             }
         }
-        if (*debug && rt.frame < 5) fprintf(stderr, "Loop frame %d start\n", rt.frame);
+        if (*debug && rt.frame < 5) fprintf(stderr, "Loop frame %ld start\n", rt.frame);
         app_snapshot_watch_poll(&snap_watch);
         int poll_timeout_ms = app_poll_timeout_ms(&cfg_watch, &snap_watch, &ui,
                                                   g.in_flight != 0, rt.render_dirty);
