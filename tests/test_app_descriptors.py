@@ -19,7 +19,7 @@ NOOP_FUNCTIONS = """
     eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
     frame_render gbm_device_destroy gbm_surface_destroy gbm_surface_release_buffer
     glBindFramebuffer glFinish glGetString glViewport
-    mpv_command_node_async mpv_error_string mpv_initialize mpv_observe_property mpv_render_context_create
+    mpv_command_async mpv_error_string mpv_initialize mpv_observe_property mpv_render_context_create
     mpv_render_context_free mpv_render_context_set_update_callback mpv_render_context_update
     mpv_request_log_messages mpv_set_option_string mpv_set_wakeup_callback mpv_terminate_destroy mpv_wait_event
     panes_apply_layout_mode_alpha panes_compute_font_sizes panes_create panes_destroy panes_get_term
@@ -75,9 +75,10 @@ class AppDescriptorTests(unittest.TestCase):
                     d->res = &no_connectors;
                 }
 
-                int mpv_command_async(mpv_handle *mpv, uint64_t id, const char **args) {
+                int mpv_command_node_async(mpv_handle *mpv, uint64_t id, mpv_node *node) {
                     (void)id;
-                    if (mpv && strcmp(args[0], "loadfile") == 0) printf("loadfile=%s\\n", args[1]);
+                    mpv_node *values = node->u.list->values;
+                    if (mpv && strcmp(values[0].u.string, "loadfile") == 0) printf("loadfile=%s\\n", values[1].u.string);
                     return 0;
                 }
 

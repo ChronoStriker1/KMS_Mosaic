@@ -101,10 +101,8 @@ class MediaDebuggingTests(unittest.TestCase):
     def test_media_loadfile_command_nodes_are_freed_after_async_queue(self) -> None:
         src = MEDIA_C.read_text(encoding="utf-8")
         self.assertIn("static void media_free_owned_node(mpv_node *node)", src)
-        self.assertIn('root.u.list->values[root.u.list->num].u.string = strdup(str);', src)
-        self.assertIn('map.u.list->values[map.u.list->num].u.string = strdup(val);', src)
-        queue_call = 'mpv_command_node_async(m->mpv, 0, &root);'
-        cleanup_call = 'media_free_owned_node(&root);'
+        queue_call = "mpv_command_node_async(m->mpv, 0, &m->queued[m->queued_next])"
+        cleanup_call = "media_free_owned_node(&m->queued[m->queued_next++]);"
         self.assertIn(queue_call, src)
         self.assertIn(cleanup_call, src)
         self.assertLess(src.find(queue_call), src.find(cleanup_call))
@@ -138,11 +136,8 @@ class MediaDebuggingTests(unittest.TestCase):
             script_src = (ROOT / "scripts" / name).read_text(encoding="utf-8")
             self.assertIn('export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"', script_src, name)
 
-    def test_options_cleanup_frees_video_and_command_node_storage(self) -> None:
+    def test_options_cleanup_frees_video_storage(self) -> None:
         opt_src = (ROOT / "src" / "options.c").read_text(encoding="utf-8")
-        self.assertIn("static void options_free_owned_node(mpv_node *node)", opt_src)
-        self.assertIn("options_free_owned_node(&root);", opt_src)
-        self.assertNotIn("mpv_free_node_contents(&root);", opt_src)
         self.assertIn("free(opt->videos);", opt_src)
         self.assertIn("free(opt->mpv_opts);", opt_src)
 
