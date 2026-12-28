@@ -1,0 +1,5 @@
+{
+  "name": "KMS_Mosaic tests",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "postCreateCommand": "for check in tests/test_*.js; do node \"$check\" || exit 1; done"
+}
