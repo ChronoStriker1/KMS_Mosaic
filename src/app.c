@@ -849,6 +849,9 @@ static void app_cleanup(const options_t *opt, media_ctx *m, media_ctx *pane_medi
                        d->orig_crtc->x, d->orig_crtc->y, &d->conn_id, 1, &d->orig_crtc->mode);
         drmModeFreeCrtc(d->orig_crtc);
     }
+    if (g->pending_bo && g->pending_bo != g->bo) {
+        gbm_surface_release_buffer(g->surface, g->pending_bo);
+    }
     if (g->bo) {
         gbm_surface_release_buffer(g->surface, g->bo);
     }
