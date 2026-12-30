@@ -461,6 +461,27 @@ class LiveBackendTests(unittest.TestCase):
             self.assertEqual(ask(path), 500, path)
         self.assertEqual(len(requests), 2)
 
+    def test_scene_schedules_are_saved_and_deleted_through_the_plugin_page(self):
+        self.start_service()
+
+        def ask(path, payload=None):
+            form = None if payload is None else {"payload": json.dumps(payload), "csrf_token": self.csrf_token}
+            status, _, body = self.request_raw(f"action=backend_api&path={urllib.parse.quote(path, safe='')}", form)
+            self.assertEqual(status, 200, body)
+            return json.loads(body)
+
+        state = json.loads(self.call("backend_state")[2])["state"]
+        scene = ask("/api/scenes/save", {"name": "Évening", "state": state})["scene"]["id"]
+        for at_time, days in (("07:30", [1, 3]), ("23:59", [0, 6])):
+            ask("/api/schedules/save", {"scene_id": scene, "time": at_time, "days": days})
+        saved = ask("/api/scenes")["schedules"]
+        self.assertEqual(
+            [(item["scene_id"], item["time"], item["days"], item["enabled"]) for item in saved],
+            [(scene, "07:30", [1, 3], True), (scene, "23:59", [0, 6], True)],
+        )
+        ask("/api/schedules/delete", {"id": saved[0]["id"]})
+        self.assertEqual(ask("/api/scenes")["schedules"], saved[1:])
+
     def test_saving_plugin_settings_preserves_existing_log_enable(self) -> None:
         self.cfg.write_text(
             f'SERVICE="enable"\nWEB_SERVICE="enable"\nWEB_PORT="{self.port}"\n'

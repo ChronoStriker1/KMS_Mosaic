@@ -235,6 +235,12 @@ static const char *options_translate_legacy_split_tree_spec(const char *spec, in
     return options_split_tree_roles_in_range(spec, role_count) ? spec : NULL;
 }
 
+static void options_free_pane_media(pane_media_config *media) {
+    for (int i = 0; i < media->video_count; ++i) free(media->videos[i].opts);
+    free(media->videos);
+    free(media->mpv_opts);
+}
+
 static void options_promote_legacy_panes(options_t *opt) {
     if (!opt || opt->no_video || opt->pane_count < 1) return;
     int old_count = opt->pane_count;
@@ -243,6 +249,7 @@ static void options_promote_legacy_panes(options_t *opt) {
         !options_ensure_role_capacity(opt, options_role_count(opt))) {
         return;
     }
+    options_free_pane_media(&opt->pane_media[old_count]);
     memmove(&opt->pane_cmds[1], &opt->pane_cmds[0], (size_t)old_count * sizeof(*opt->pane_cmds));
     memmove(&opt->pane_media[1], &opt->pane_media[0], (size_t)old_count * sizeof(*opt->pane_media));
     opt->pane_cmds[0] = NULL;
@@ -1102,15 +1109,7 @@ void options_destroy(options_t *opt) {
     free(opt->mpv_opts);
     free(opt->pane_cmds);
     if (opt->pane_media) {
-        for (int i = 0; i < opt->pane_cap; ++i) {
-            if (opt->pane_media[i].videos) {
-                for (int j = 0; j < opt->pane_media[i].video_count; ++j) {
-                    free(opt->pane_media[i].videos[j].opts);
-                }
-                free(opt->pane_media[i].videos);
-            }
-            free(opt->pane_media[i].mpv_opts);
-        }
+        for (int i = 0; i < opt->pane_cap; ++i) options_free_pane_media(&opt->pane_media[i]);
     }
     free(opt->pane_media);
     free(opt->roles);

@@ -1,4 +1,3 @@
-import os
 import pathlib
 import subprocess
 import sys
@@ -117,7 +116,6 @@ class OptionsRoundTripTests(unittest.TestCase):
             stdin += f"{len(args)}\n".encode() + b"".join(arg.encode() + b"\0" for arg in args)
         result = subprocess.run(
             [str(self.tmp / "probe"), str(self.tmp / "saved.conf")], input=stdin, capture_output=True, timeout=60,
-            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace")[-3000:])
         return [line == b"changed" for line in result.stdout.splitlines()]

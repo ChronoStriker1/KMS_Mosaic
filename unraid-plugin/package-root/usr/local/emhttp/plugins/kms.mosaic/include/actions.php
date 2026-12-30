@@ -324,6 +324,8 @@ function validate_backend_api_path($path) {
     '/api/scenes/save',
     '/api/scenes/apply',
     '/api/scenes/delete',
+    '/api/schedules/save',
+    '/api/schedules/delete',
     '/api/templates',
     '/api/templates/save',
     '/api/templates/delete',
