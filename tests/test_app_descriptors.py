@@ -15,14 +15,14 @@ NOOP_FUNCTIONS = """
     display_gbm_init display_on_page_flip display_preflight_expect_dri_driver
     display_preflight_expect_dri_driver_diag display_wait_for_master display_wait_for_page_flip
     display_warn_if_missing_dri
-    drmGetRenderDeviceNameFromFd drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
+    drmHandleEvent drmModeFreeConnector drmModeFreeCrtc drmModeFreeResources
     drmModeGetConnector drmModeSetCrtc display_page_flip
     eglDestroyContext eglDestroySurface eglGetProcAddress eglSwapBuffers eglTerminate
     gbm_device_destroy gbm_surface_destroy gbm_surface_release_buffer
     glBindFramebuffer glFinish glGetString glViewport
     mpv_command_async mpv_error_string mpv_initialize mpv_observe_property
     mpv_render_context_free
-    mpv_request_log_messages mpv_set_option_string mpv_terminate_destroy mpv_wait_event
+    mpv_request_log_messages mpv_terminate_destroy mpv_wait_event
     panes_apply_layout_mode_alpha panes_compute_font_sizes panes_create panes_destroy panes_get_term
     render_gl_blit_rt_to_screen render_gl_clear_color render_gl_destroy render_gl_ensure_rt
     term_pane_poll term_pane_respawn term_pane_set_font_path opendir
@@ -48,6 +48,7 @@ class AppDescriptorTests(unittest.TestCase):
                 #include <stdlib.h>
                 #include <string.h>
                 #include <sys/eventfd.h>
+                #include <sys/stat.h>
                 #include <sys/syscall.h>
                 #include <unistd.h>
                 #include "app.h"
@@ -64,19 +65,39 @@ class AppDescriptorTests(unittest.TestCase):
                 static int pane0_enabled;
                 static int picked_connector;
                 static int tty_opens;
+                static int card_fd;
+                static int display_card_fd = -1;
                 static drmModeRes no_connectors;
                 static void (*saved_wakeup_cb)(void *);
                 static void *saved_wakeup_ctx;
                 static mpv_render_update_fn saved_update_cb;
                 static void *saved_update_ctx;
 
-                int display_open_drm_card(void) { return eventfd(0, 0); }
+                int display_open_drm_card(void) { return card_fd = eventfd(0, 0); }
                 bool panes_init_runtime(pane_runtime *panes, int pane_count) { (void)panes, (void)pane_count; return true; }
                 int term_pane_get_fd(const term_pane *tp) { (void)tp; return -1; }
+                char *drmGetRenderDeviceNameFromFd(int fd) {
+                    display_card_fd = fd;
+                    return strdup("/dev/null");
+                }
+
+                int mpv_set_option_string(mpv_handle *mpv, const char *name, const char *value) {
+                    (void)mpv;
+                    if (strcmp(name, "vaapi-device") == 0) printf("decode_device=%s\\n", value);
+                    return 0;
+                }
+
                 mpv_handle *mpv_create(void) { return (mpv_handle *)&polls; }
 
                 int mpv_render_context_create(mpv_render_context **res, mpv_handle *mpv, mpv_render_param *params) {
-                    (void)mpv, (void)params;
+                    (void)mpv;
+                    for (; params->type != MPV_RENDER_PARAM_INVALID; ++params) {
+                        if (params->type != MPV_RENDER_PARAM_DRM_DISPLAY_V2) continue;
+                        struct stat device, expected;
+                        fstat(((mpv_opengl_drm_params_v2 *)params->data)->render_fd, &device);
+                        stat("/dev/null", &expected);
+                        printf("render_node_opened=%d\\n", device.st_rdev == expected.st_rdev);
+                    }
                     *res = (mpv_render_context *)&polls;
                     return 0;
                 }
@@ -175,6 +196,7 @@ class AppDescriptorTests(unittest.TestCase):
                     ssize_t n = read(0, left, sizeof(left) - 1);
                     printf("polls=%d\\npolled_fd0=%d\\nrenders=%d\\nmpv_updates=%d\\npane0_enabled=%d\\npicked_connector=%d\\ntty_opens=%d\\n",
                            polls, polled_fd0, renders, mpv_updates, pane0_enabled, picked_connector, tty_opens);
+                    printf("decodes_on_display_card=%d\\n", card_fd == display_card_fd);
                     printf("stdin=%.*s", n > 0 ? (int)n : 0, left);
                     return rc;
                 }
@@ -246,6 +268,14 @@ class AppDescriptorTests(unittest.TestCase):
         self.assertIn("mpv_updates=3", output)
         self.assertIn("renders=6", output)
         self.assert_stdin_untouched(output)
+
+    def test_every_video_is_decoded_by_the_card_that_drives_the_display(self) -> None:
+        for args in (("--pane-count", "2", "--pane-video", "2", "start.mp4"), ("--video", "start.mp4")):
+            with self.subTest(args=args):
+                output = self.run_app(*args)
+                self.assertIn("decode_device=/dev/null", output)
+                self.assertIn("render_node_opened=1", output)
+                self.assertIn("decodes_on_display_card=1", output)
 
     def test_listing_connectors_leaves_stdin_alone(self) -> None:
         output = self.run_app("--connector", "monitor:MISSING", "--list-connectors")

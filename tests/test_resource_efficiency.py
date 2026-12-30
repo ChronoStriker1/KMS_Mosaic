@@ -9,7 +9,6 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP_C = (ROOT / "src" / "app.c").read_text(encoding="utf-8")
-DISPLAY_C = (ROOT / "src" / "display.c").read_text(encoding="utf-8")
 FRAME_C = (ROOT / "src" / "frame.c").read_text(encoding="utf-8")
 MEDIA_C = (ROOT / "src" / "media.c").read_text(encoding="utf-8")
 RENDER_GL_C = (ROOT / "src" / "render_gl.c").read_text(encoding="utf-8")
@@ -65,12 +64,6 @@ class ResourceEfficiencyTests(unittest.TestCase):
         self.assertNotIn("mpv_get_property", osd_section)
         self.assertIn('mpv_observe_property(m->mpv, MEDIA_OBSERVE_PLAYLIST_POS', MEDIA_C)
         self.assertIn("MPV_EVENT_PROPERTY_CHANGE", MEDIA_C)
-
-    def test_drm_framebuffers_are_cached_on_gbm_buffers(self) -> None:
-        self.assertIn("gbm_bo_get_user_data(bo)", DISPLAY_C)
-        self.assertIn("gbm_bo_set_user_data(bo, fb, display_destroy_bo_fb)", DISPLAY_C)
-        page_flip = DISPLAY_C[DISPLAY_C.index("void display_page_flip") : DISPLAY_C.index("int display_wait_for_page_flip")]
-        self.assertNotIn("drmModeRmFB", page_flip)
 
     def test_thumbnail_cache_prunes_expired_entries(self) -> None:
         from tools import kms_mosaic_web

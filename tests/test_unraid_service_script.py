@@ -1,7 +1,9 @@
 import os
 import pathlib
+import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -9,203 +11,9 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERVICE_SCRIPT = ROOT / "unraid-plugin" / "package-root" / "usr" / "local" / "emhttp" / "plugins" / "kms.mosaic" / "scripts" / "kms_mosaic-service"
-KMS_MAIN = ROOT / "src" / "kms_mosaic.c"
 
 
 class UnraidServiceScriptTests(unittest.TestCase):
-    def test_pidfile_cleanup_is_idempotent_under_errexit(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn('rm -f "$file" 2>/dev/null || true', text)
-        self.assertNotIn('[ -f "$file" ] && rm -f "$file"', text)
-
-    def test_stop_kms_refreshes_child_group_cleanup_across_shutdown(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn("kms_pids_from_system()", text)
-        self.assertIn("wait_for_kms_exit()", text)
-        self.assertIn("track_pane_groups()", text)
-        self.assertIn("ps -o pid= --ppid", text)
-        self.assertIn('pids="$(kms_pids_from_system)"', text)
-        stop_kms = text[text.index("stop_kms() {") : text.index("start_web() {")]
-        self.assertEqual(stop_kms.count('track_pane_groups "$pid"'), 2)
-        self.assertIn('for pid in $pids; do', text)
-        self.assertIn('if [ "$any_running" = "false" ]; then', text)
-        self.assertIn("wait_for_kms_exit 20 || true", text)
-        self.assertLess(stop_kms.index("wait_for_kms_exit 20 || true"), stop_kms.index("kill_pane_groups"))
-        self.assertNotIn('child_pids="$(pgrep -P "$pid"', text)
-        self.assertNotIn("for child_pid in $child_pids; do", text)
-
-    def test_restart_waits_for_old_kms_pid_to_clear_before_starting(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        restart_case = text[text.index("  restart)") : text.index("  status)")]
-
-        self.assertLess(restart_case.index("stop_kms"), restart_case.index("wait_for_kms_exit 20 || true"))
-        self.assertLess(restart_case.index("wait_for_kms_exit 20 || true"), restart_case.index("start_kms"))
-
-    def test_start_kms_removes_packaged_host_gpu_libraries(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn('KMS_LIBDIR="${KMS_LIBDIR:-/usr/local/lib/kms_mosaic}"', text)
-        self.assertIn("cleanup_host_gpu_libs()", text)
-        for lib_name in (
-            "libdrm*.so*",
-            "libgbm.so*",
-            "libEGL*.so*",
-            "libGLESv2.so*",
-            "libGL*.so*",
-            "libOpenGL.so*",
-            "libX11*.so*",
-            "libXau.so*",
-            "libXdmcp.so*",
-            "libXext.so*",
-            "libxcb*.so*",
-            "libwayland*.so*",
-            "libexpat.so*",
-            "libz.so*",
-            "libzstd.so*",
-            "liblzma.so*",
-            "libffi.so*",
-            "libncursesw.so*",
-            "libtinfo.so*",
-        ):
-            self.assertIn(f'"$KMS_LIBDIR"/{lib_name}', text)
-
-        start_kms = text[text.index("start_kms() {") : text.index("stop_kms() {")]
-        self.assertIn("cleanup_host_gpu_libs", start_kms)
-
-    def test_start_kms_retries_when_new_process_exits_immediately(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        start_kms = text[text.index("start_kms() {") : text.index("stop_kms() {")]
-
-        self.assertIn("for attempt in 1 2; do", start_kms)
-        self.assertIn("kms_render_healthy || health=$?", start_kms)
-        self.assertIn('launch_detached "$SELF" supervise-kms', start_kms)
-        self.assertIn('write_pidfile "$KMS_SUPERVISOR_PIDFILE" "$!"', start_kms)
-        self.assertIn("sleep 5", start_kms)
-        self.assertIn("return 1", start_kms)
-
-    def test_start_waits_for_host_graphics_stack_and_two_fresh_frames(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        start_kms = text[text.index("start_kms() {") : text.index("stop_kms() {")]
-
-        self.assertIn("wait_for_runtime_dependencies", start_kms)
-        self.assertIn("kms_render_healthy", start_kms)
-        self.assertEqual(text.count("request_fresh_render || return $?"), 2)
-        self.assertIn('touch "$SNAPSHOT_REQUEST"', text)
-        self.assertIn('[ -s "$SNAPSHOT_OUTPUT" ]', text)
-
-    def test_start_waits_for_configured_media_panes(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        start_kms = text[text.index("start_kms() {") : text.index("stop_kms() {")]
-
-        self.assertIn('STARTUP_MEDIA_TIMEOUT="${STARTUP_MEDIA_TIMEOUT:-300}"', text)
-        self.assertIn("configured_media_requirements()", text)
-        self.assertIn("has_configured_media_requirements()", text)
-        self.assertIn("unraid_array_started()", text)
-        self.assertIn("configured_media_ready()", text)
-        self.assertIn("wait_for_configured_media()", text)
-        self.assertIn('tok == "--pane-media"', text)
-        self.assertIn('tok == "--pane-video"', text)
-        self.assertIn('tok in {"--pane-playlist", "--pane-playlist-extended"}', text)
-        self.assertIn('if has_configured_media_requirements && ! unraid_array_started; then', start_kms)
-        self.assertIn('"array-stopped"', start_kms)
-        self.assertLess(start_kms.index("! unraid_array_started"), start_kms.index("wait_for_runtime_dependencies"))
-        self.assertLess(start_kms.index("! unraid_array_started"), start_kms.index("wait_for_configured_media"))
-        self.assertIn("wait_for_configured_media", start_kms)
-        self.assertIn('"media-timeout"', start_kms)
-
-    def test_array_stopped_detection_uses_unraid_state_before_mount_fallback(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        array_started = text[text.index("unraid_array_started() {") : text.index("configured_media_ready() {")]
-
-        self.assertIn("mdcmd=\"/root/mdcmd\"", array_started)
-        self.assertIn("command -v mdcmd", array_started)
-        self.assertIn('s/^mdState=//p', array_started)
-        self.assertIn('tr -d \'"\'', array_started)
-        self.assertIn("STARTED) return 0", array_started)
-        self.assertIn("STOPPED|STOPPING|STARTING", array_started)
-        self.assertIn('awk \'$2 == "/mnt/user" || $2 ~ "^/mnt/disk[0-9]+$"', array_started)
-        self.assertIn("[ -d /boot/config ] && return 1", array_started)
-
-    def test_start_schedules_one_boot_settle_restart_for_media_configs(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        start_kms = text[text.index("start_kms() {") : text.index("stop_kms() {")]
-
-        self.assertIn('BOOT_SETTLE_RESTART_DELAY="${BOOT_SETTLE_RESTART_DELAY:-90}"', text)
-        self.assertIn('BOOT_SETTLE_STAMP="${BOOT_SETTLE_STAMP:-/var/run/kms_mosaic.boot-settle-restart}"', text)
-        self.assertIn("schedule_boot_settle_restart()", text)
-        self.assertIn("boot_settle_restart_already_scheduled()", text)
-        self.assertIn('touch "$BOOT_SETTLE_STAMP"', text)
-        self.assertIn('"boot-settle-restart"', text)
-        self.assertIn("has_configured_media_requirements || return 0", text[text.index("schedule_boot_settle_restart() {") : text.index("launch_detached() {")])
-        self.assertIn("stop_kms", text[text.index("schedule_boot_settle_restart() {") : text.index("launch_detached() {")])
-        self.assertIn("start_kms || true", text[text.index("schedule_boot_settle_restart() {") : text.index("launch_detached() {")])
-        self.assertIn("schedule_boot_settle_restart", start_kms)
-
-    def test_services_launch_in_isolated_sessions(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn("launch_detached()", text)
-        self.assertIn('nohup setsid "$@" &', text)
-        self.assertIn('launch_detached "$SELF" supervise-kms', text)
-        self.assertIn('launch_detached "$SELF" supervise-web', text)
-        self.assertIn('setsid "$KMS_WRAPPER" --config "$CONFIG_PATH"', text)
-
-    def test_web_supervisor_recovers_when_webrtc_venv_appears(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        supervise_web = text[text.index("supervise_web() {") : text.index("stop_supervisor() {")]
-
-        self.assertIn('WEB_RECOVERY_INTERVAL="${WEB_RECOVERY_INTERVAL:-30}"', text)
-        self.assertIn('WEB_PREFERRED_PY="${WEB_PREFERRED_PY:-/mnt/cache/appdata/kms_mosaic/venv/bin/python}"', text)
-        self.assertIn("web_preferred_python_ready()", text)
-        self.assertIn("web_pid_uses_preferred_python()", text)
-        self.assertIn("import aiortc", text)
-        self.assertIn("import av", text)
-        self.assertIn('local next_dependency_check=$SECONDS', supervise_web)
-        self.assertIn('! web_pid_uses_preferred_python "$child" && web_preferred_python_ready', supervise_web)
-        self.assertIn('"restarting-for-webrtc-deps"', supervise_web)
-        self.assertIn('kill "$child"', supervise_web)
-
-    def test_supervisors_record_and_restart_unexpected_exits(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn("supervise_kms()", text)
-        self.assertIn("supervise_web()", text)
-        self.assertIn('"unexpected-exit"', text)
-        self.assertIn('restart_in=${RESTART_DELAY}s', text)
-        self.assertIn('LIFECYCLE_LOG="${LIFECYCLE_LOG:-/boot/config/plugins/${PLUGIN}/lifecycle.log}"', text)
-        self.assertIn('trim_file "$LIFECYCLE_LOG" "$LIFECYCLE_MAX_BYTES"', text)
-        self.assertIn('trim_file "$target" "$LOG_MAX_BYTES"', text)
-        self.assertIn('stop_supervisor "$KMS_SUPERVISOR_PIDFILE" "supervise-kms"', text)
-        self.assertIn('stop_supervisor "$WEB_SUPERVISOR_PIDFILE" "supervise-web"', text)
-        supervise_kms = text[text.index("supervise_kms() {") : text.index("supervise_web() {")]
-        self.assertIn('monitor_kms_child "$child" "$groups_file" "$reason_file" &', supervise_kms)
-        self.assertLess(supervise_kms.index('read_pane_groups "$groups_file"'), supervise_kms.index("kill_pane_groups"))
-        self.assertIn("cleaned_groups=", supervise_kms)
-
-    def test_supervised_config_reload_uses_a_fresh_process(self) -> None:
-        service = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        main = KMS_MAIN.read_text(encoding="utf-8")
-
-        self.assertIn("KMS_MOSAIC_SUPERVISED_RELOAD=1", service)
-        self.assertIn('if [ "$rc" -eq "$RELOAD_EXIT_CODE" ]; then', service)
-        self.assertIn('"config-reload"', service)
-        self.assertIn('getenv("KMS_MOSAIC_SUPERVISED_RELOAD")', main)
-        self.assertIn("return 75;", main)
-
-    def test_supervisor_restarts_a_live_process_that_stops_rendering(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn("supervised_child_is_active()", text)
-        self.assertIn("local next_health_check=$SECONDS", text)
-        self.assertIn("monitor_kms_child()", text)
-        self.assertIn("snapshot_fingerprint()", text)
-        self.assertIn('touch "$SNAPSHOT_REQUEST"', text)
-        self.assertIn('"render-timeout"', text)
-        self.assertIn('"restarting-unresponsive"', text)
-        self.assertIn('kill -9 "$child"', text)
-
     def test_kms_supervisor_restarts_a_failed_wrapper(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = pathlib.Path(tmp_dir)
@@ -320,14 +128,6 @@ class UnraidServiceScriptTests(unittest.TestCase):
                         pass
                 if proc.poll() is None:
                     proc.wait(timeout=6)
-
-    def test_start_keeps_supervisor_running_while_selected_output_is_absent(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-        start_kms = text[text.index("start_kms() {") : text.index("stop_kms() {")]
-
-        self.assertIn('[ -e "$KMS_OUTPUT_WAIT_FILE" ] && return 2', text)
-        self.assertIn('if [ "$health" -eq 2 ]; then', start_kms)
-        self.assertIn('"startup-waiting-for-output"', start_kms)
 
     def test_kms_supervisor_pauses_frame_watchdog_while_waiting_for_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -562,13 +362,6 @@ class UnraidServiceScriptTests(unittest.TestCase):
         time.sleep(3.5)
         self.assertIn(len((tmp / "runs").read_text(encoding="utf-8").splitlines()), (1, 2, 3))
 
-    def test_unraid_defaults_to_event_driven_atomic_presentation(self) -> None:
-        text = SERVICE_SCRIPT.read_text(encoding="utf-8")
-
-        self.assertIn('KMS_ARGS="--atomic-nonblock"', text)
-        self.assertIn('local args="${KMS_ARGS:-}"', text)
-        self.assertIn('args="${args:+${args} }--debug"', text)
-
     def test_service_and_manifest_send_no_monitor_commands(self) -> None:
         text = SERVICE_SCRIPT.read_text(encoding="utf-8")
         manifest = (ROOT / "unraid-plugin" / "kms.mosaic.plg").read_text(encoding="utf-8")
@@ -759,6 +552,219 @@ class UnraidServiceScriptTests(unittest.TestCase):
             and count_file.read_text(encoding="utf-8").count("run") >= 2,
             8.0,
         )
+
+    def test_clearing_a_missing_pidfile_is_not_an_error(self) -> None:
+        tmp = self.make_temp_dir()
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n"), f'cleanup_pidfile "{tmp / "missing.pid"}"; echo reached'
+        )
+        self.assertEqual((result.returncode, result.stdout), (0, "reached\n"), result.stderr)
+
+    def test_graphics_libraries_that_must_come_from_the_host_are_removed(self) -> None:
+        tmp = self.make_temp_dir()
+        libs = tmp / "lib"
+        libs.mkdir()
+        host = """libdrm.so.2 libdrm_intel.so.1 libgbm.so.1 libEGL.so.1 libEGL_mesa.so.0 libGLESv2.so.2 libGL.so.1
+            libGLdispatch.so.0 libOpenGL.so.0 libX11.so.6 libX11-xcb.so.1 libXau.so.6 libXdmcp.so.6 libXext.so.6
+            libxcb.so.1 libxcb-dri3.so.0 libwayland-client.so.0 libexpat.so.1 libz.so.1 libzstd.so.1 liblzma.so.5
+            libffi.so.8 libncursesw.so.6 libtinfo.so.6""".split()
+        packaged = "libva.so.2 libva-drm.so.2 libXss.so.1 libvterm.so.0 libmpv.so.2 libvulkan.so.1".split()
+        for name in host + packaged:
+            (libs / name).touch()
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n", KMS_LIBDIR=str(libs)), "cleanup_host_gpu_libs"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(path.name for path in libs.iterdir()), sorted(packaged))
+
+    def start_kms(self, setup: str, config: str = "", **overrides: str) -> tuple[list[str], str]:
+        tmp = self.make_temp_dir()
+        (tmp / "kms.conf").write_text(config, encoding="utf-8")
+        env = self.service_env(tmp, "#!/bin/bash\n", BOOT_SETTLE_STAMP=str(tmp / "settled"), **overrides)
+        result = self.run_service_functions(
+            env,
+            f'CONFIG_PATH="{tmp / "kms.conf"}"; calls="{tmp / "calls"}"; '
+            'is_kms_running() { [ -e "$TEST_DIR/running" ]; }; is_kms_supervisor_running() { return 1; }; '
+            'kms_pid_from_system() { echo 1; }; sleep() { :; }; '
+            'wait_for_runtime_dependencies() { echo dependencies >> "$calls"; }; '
+            'launch_detached() { echo "launch ${*:2}" >> "$calls"; touch "$TEST_DIR/running"; : & }; '
+            'stop_kms() { echo stop >> "$calls"; rm -f "$TEST_DIR/running"; }; '
+            'kms_render_healthy() { return 0; }; '
+            f'{setup}; rc=0; start_kms || rc=$?; wait; echo "rc=$rc"',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = tmp / "calls"
+        log = tmp / "lifecycle.log"
+        events = re.findall(r"event=(\S+)", log.read_text(encoding="utf-8")) if log.exists() else []
+        return (calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []) + events, result.stdout.strip()
+
+    def test_start_tries_twice_when_nothing_is_drawn(self) -> None:
+        steps, result = self.start_kms("kms_render_healthy() { return 1; }")
+        self.assertEqual(result, "rc=1")
+        self.assertEqual(steps, ["dependencies"] + ["launch supervise-kms", "stop"] * 2 + ["startup-unhealthy"] * 2)
+
+    def test_start_leaves_kms_running_while_the_monitor_is_absent(self) -> None:
+        steps, result = self.start_kms("kms_render_healthy() { return 2; }")
+        self.assertEqual(result, "rc=0")
+        self.assertEqual(steps, ["dependencies", "launch supervise-kms", "startup-waiting-for-output"])
+
+    def test_start_waits_for_the_array_only_when_media_is_stored_on_it(self) -> None:
+        stopped = "unraid_array_started() { return 1; }"
+        steps, result = self.start_kms(stopped, "--pane-media 1 --pane-video 1 /mnt/user/a.mp4")
+        self.assertEqual((steps, result), (["array-stopped"], "rc=0"))
+        steps, result = self.start_kms(stopped, "--pane-a htop")
+        self.assertEqual(steps, ["dependencies", "launch supervise-kms", "startup-healthy"])
+
+    def test_start_goes_ahead_when_media_never_appears(self) -> None:
+        steps, result = self.start_kms(
+            "unraid_array_started() { return 0; }",
+            "--pane-media 1 --pane-video 1 /mnt/missing/a.mp4",
+            STARTUP_MEDIA_TIMEOUT="2", BOOT_SETTLE_RESTART_DELAY="0",
+        )
+        self.assertEqual(result, "rc=0")
+        self.assertEqual(steps, ["dependencies", "launch supervise-kms", "media-timeout", "startup-healthy"])
+
+    def test_first_start_with_media_restarts_once_after_boot_settles(self) -> None:
+        media = "--pane-media 1 --pane-video 1 /mnt/user/a.mp4"
+        ready = "unraid_array_started() { return 0; }; configured_media_ready() { return 0; }"
+        stamp = 'trap \'[ -e "$BOOT_SETTLE_STAMP" ] && echo stamped\' EXIT'
+        steps, result = self.start_kms(f"{ready}; {stamp}", media, BOOT_SETTLE_RESTART_DELAY="1")
+        self.assertIn("stamped", result)
+        self.assertEqual(steps.count("boot-settle-restart"), 1)
+        self.assertEqual(steps.count("launch supervise-kms"), 2)
+        steps, _ = self.start_kms(f'{ready}; touch "$BOOT_SETTLE_STAMP"', media, BOOT_SETTLE_RESTART_DELAY="1")
+        self.assertEqual(steps.count("launch supervise-kms"), 1)
+
+    def test_health_check_needs_two_fresh_frames(self) -> None:
+        tmp = self.make_temp_dir()
+        env = self.service_env(tmp, "#!/bin/bash\n", STARTUP_HEALTH_TIMEOUT="1")
+        result = self.run_service_functions(
+            env,
+            'is_kms_running() { return 0; }; '
+            'check() { frames=$1; asked=0; rc=0; '
+            'sleep() { [ -e "$SNAPSHOT_REQUEST" ] && [ ! -e "$SNAPSHOT_OUTPUT" ] && [ "$asked" -lt "$frames" ] '
+            '&& { asked=$((asked + 1)); echo frame > "$SNAPSHOT_OUTPUT"; }; command sleep 0.02; }; '
+            'kms_render_healthy || rc=$?; echo "$frames frames rc=$rc"; }; '
+            'check 2; check 1; check 0; touch "$KMS_OUTPUT_WAIT_FILE"; check 0',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(), ["2 frames rc=0", "1 frames rc=1", "0 frames rc=1", "0 frames rc=2"]
+        )
+
+    def test_media_on_the_array_is_listed_for_each_pane(self) -> None:
+        tmp = self.make_temp_dir()
+        media = tmp / "clip.mp4"
+        (tmp / "kms.conf").write_text(
+            "--pane-media 2\n--pane-video 2 /mnt/user/b.mp4\n--pane-video 2 '/mnt/user/two words.mp4'\n"
+            "--pane-media 10\n--pane-playlist 10 /mnt/user/c.m3u\n--pane-video 3 /mnt/user/not-a-media-pane.mp4\n"
+            "--pane-media 4\n--pane-video 4 /boot/local.mp4\n--playlist-extended /mnt/user/all.txt\n",
+            encoding="utf-8",
+        )
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n"),
+            f'CONFIG_PATH="{tmp / "kms.conf"}"; configured_media_requirements; '
+            f'configured_media_requirements() {{ printf "pane:1\t/missing\t{media}\n"; }}; '
+            'ready() { configured_media_ready && echo ready || echo waiting; }; '
+            f'ready; touch "{media}"; ready; echo data > "{media}"; ready',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["pane:2\t/mnt/user/b.mp4\t/mnt/user/two words.mp4", "pane:10\t/mnt/user/c.m3u",
+             "global\t/mnt/user/all.txt", "waiting", "waiting", "ready"],
+        )
+
+    @unittest.skipIf(pathlib.Path("/root/mdcmd").exists(), "this computer has its own array")
+    def test_array_state_comes_from_unraid(self) -> None:
+        tmp = self.make_temp_dir()
+        (tmp / "bin").mkdir()
+        mdcmd = tmp / "bin" / "mdcmd"
+        mdcmd.write_text('#!/bin/bash\nprintf \'sbName=x\nmdState="%s"\n\' "$STATE"\n', encoding="utf-8")
+        mdcmd.chmod(0o755)
+        env = self.service_env(tmp, "#!/bin/bash\n", PATH=f"{tmp / 'bin'}:{os.environ['PATH']}")
+        result = self.run_service_functions(
+            env,
+            'for state in STARTED STOPPED STOPPING STARTING; do export STATE=$state; '
+            'unraid_array_started && echo yes || echo no; done',
+        )
+        self.assertEqual(result.stdout.split(), ["yes", "no", "no", "no"], result.stderr)
+
+    def test_services_launch_in_their_own_session(self) -> None:
+        tmp = self.make_temp_dir()
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n"),
+            "launch_detached bash -c 'read -r -a stat < /proc/$$/stat; echo \"$$ ${stat[5]}\"' 2>/dev/null; wait $!",
+        )
+        pid, session = result.stdout.split()
+        self.assertEqual(pid, session)
+
+    def test_logging_adds_debug_to_the_configured_arguments(self) -> None:
+        tmp = self.make_temp_dir()
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n"),
+            'kms_extra_args; echo; LOG_ENABLE=enable; kms_extra_args; echo; KMS_ARGS=; kms_extra_args',
+        )
+        self.assertEqual(result.stdout.splitlines(), ["--atomic-nonblock", "--atomic-nonblock --debug", "--debug"])
+
+    def test_restart_stops_everything_before_starting(self) -> None:
+        tmp = self.make_temp_dir()
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n"),
+            'for name in stop_web stop_kms wait_for_kms_exit start_kms start_web; do '
+            'eval "$name() { echo $name; }"; done; set -- restart; '
+            f'eval "$(sed -n \'/^cmd=/,$p\' "{SERVICE_SCRIPT}")"',
+        )
+        self.assertEqual(
+            result.stdout.split(), ["stop_web", "stop_kms", "wait_for_kms_exit", "start_kms", "start_web"], result.stderr
+        )
+
+    def test_stop_ends_panes_and_the_programs_they_started(self) -> None:
+        tmp = self.make_temp_dir()
+        parent = subprocess.Popen(
+            [sys.executable, "-c",
+             "import subprocess, time\n"
+             "subprocess.Popen(['bash', '-c', 'trap \"\" HUP; sleep 60 & echo $$ $!; wait'], start_new_session=True)\n"
+             "time.sleep(60)\n"],
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(parent.stdout.close)
+        self.addCleanup(parent.wait)
+        self.addCleanup(parent.kill)
+        pane = [int(pid) for pid in parent.stdout.readline().split()]
+        result = self.run_service_functions(
+            self.service_env(tmp, "#!/bin/bash\n"),
+            f'kms_pids_from_system() {{ echo {parent.pid}; }}; wait_for_kms_exit() {{ return 0; }}; stop_kms',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(parent.wait(timeout=5), -signal.SIGTERM)
+        self.assertEqual([pid for pid in pane if self.is_alive(pid)], [])
+
+    def test_web_service_restarts_when_its_preferred_python_appears(self) -> None:
+        tmp = self.make_temp_dir()
+        preferred = tmp / "python"
+        web = tmp / "web"
+        web.write_text('#!/bin/bash\necho run >> "$TEST_DIR/runs"\nexec sleep 60\n', encoding="utf-8")
+        web.chmod(0o755)
+        env = self.service_env(
+            tmp, "#!/bin/bash\n", WEB_WRAPPER=str(web), WEB_PREFERRED_PY=str(preferred), WEB_LOG=str(tmp / "web.log"),
+            WEB_RECOVERY_INTERVAL="1", SUPERVISOR_POLL_INTERVAL="0.05", RESTART_DELAY="0.05",
+        )
+        proc = subprocess.Popen(
+            ["bash", str(SERVICE_SCRIPT), "supervise-web"],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        self.addCleanup(self.stop_supervisor, proc, tmp / "web.stop", tmp / "web.pid")
+        runs = tmp / "runs"
+        self.wait_for(runs.exists, 5)
+        time.sleep(1.5)
+        self.assertEqual(runs.read_text(encoding="utf-8").count("run"), 1)
+        preferred.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+        preferred.chmod(0o755)
+        self.wait_for(lambda: runs.read_text(encoding="utf-8").count("run") >= 2, 5)
+        log = (tmp / "lifecycle.log").read_text(encoding="utf-8")
+        self.assertIn("event=restarting-for-webrtc-deps", log)
+        self.assertIn("service=web event=unexpected-exit", log)
 
 
 if __name__ == "__main__":

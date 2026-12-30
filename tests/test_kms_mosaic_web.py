@@ -8,6 +8,7 @@ import threading
 import time
 import re
 import inspect
+import shlex
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +17,10 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import kms_mosaic_web  # noqa: E402
+from config_cases import random_configs, smallest_failure  # noqa: E402
 
 
 REMOTE_VIDEO_URL = (
@@ -90,16 +93,30 @@ class KmsMosaicWebConfigTests(unittest.TestCase):
         self.assertIn("--connector 'monitor:DELL U2720Q'", text)
         self.assertEqual(parsed["connector"], "monitor:DELL U2720Q")
 
-    def test_integration_harness_exercises_role_zero_remove_path_and_checks_split_tree_alignment(self) -> None:
-        integration_html = (ROOT / "tests" / "integration.test.html").read_text(encoding="utf-8")
+    def test_saving_any_settings_in_the_editor_changes_nothing(self) -> None:
+        left_out = {"--loop", "--loop-file", "--loop-playlist", "--no-video", "--no-panes", "--video-frac", "--pane-count"}
 
-        self.assertIn("const removeOk = typeof window.removeSelectedPane === 'function' && window.removeSelectedPane() === true;", integration_html)
-        self.assertIn("const splitTreeAfterRemove = typeof window.normalizeSplitTreeState === 'function'", integration_html)
-        self.assertIn("if (typeof window.splitTreeCollectRoles === 'function' && splitTreeAfterRemove)", integration_html)
-        self.assertIn("const serializedTreeAfterRemove = typeof window.serializeSplitTree === 'function'", integration_html)
-        self.assertIn("layoutAfterRemove.visibleRoles.length === 1", integration_html)
-        self.assertIn("queueCtxAfterRemove.role === 0", integration_html)
-        self.assertIn("const removePathOk = removeOk && paneCountAligned && treeAligned && arraysAligned && selectedStateAligned;", integration_html)
+        def load(text: str) -> dict:
+            state = kms_mosaic_web.parse_config_text(text)
+            for index, kind in enumerate(state["pane_types"]):
+                if kind == "mpv":
+                    state["pane_commands"][index] = ""
+            return state
+
+        def changed(config) -> bool:
+            state = load("\n".join(shlex.join(option) for option in config) + "\n")
+            return load(kms_mosaic_web.build_config_text(state)) != state
+
+        configs = [
+            [("--pane-count", "5")] + [
+                option for option in config
+                if option[0] not in left_out and all(value and value == value.strip() for value in option)
+            ]
+            for config in random_configs(seed=20261230, count=1500)
+        ]
+        failures = [config for config in configs if changed(config)]
+        if failures:
+            self.fail(f"{len(failures)} configs changed when saved, for example: {smallest_failure(failures[0], changed)}")
 
     def test_unified_config_with_legacy_comment_keys_does_not_reenter_legacy_mode(self) -> None:
         text = textwrap.dedent(

@@ -31,7 +31,9 @@ class DisconnectPendingBoCleanupTests(unittest.TestCase):
                 #define _GNU_SOURCE
                 #include <drm_fourcc.h>
                 #include <gbm.h>
+                #include <stdarg.h>
                 #include <sys/eventfd.h>
+                #include <sys/mman.h>
                 #include "app.c"
 
                 struct gbm_bo {
@@ -46,6 +48,7 @@ class DisconnectPendingBoCleanupTests(unittest.TestCase):
                 static int removed_fbs;
                 static int released_buffers;
                 static int wait_timeout_ms;
+                static int card_fd;
 
                 struct gbm_bo *gbm_surface_lock_front_buffer(struct gbm_surface *surface) {
                     (void)surface;
@@ -120,8 +123,22 @@ class DisconnectPendingBoCleanupTests(unittest.TestCase):
                 }
 
                 int open(const char *path, int flags, ...) {
-                    (void)path, (void)flags;
-                    return -1;
+                    (void)flags;
+                    if (strncmp(path, "/dev/tty", 8) != 0) return -1;
+                    fprintf(stderr, "%s card_open=%d\\n", path, fcntl(card_fd, F_GETFD) >= 0);
+                    return memfd_create("tty", MFD_CLOEXEC);
+                }
+
+                int ioctl(int fd, unsigned long request, ...) {
+                    va_list args;
+                    va_start(args, request);
+                    int value = va_arg(args, int);
+                    va_end(args);
+                    (void)fd;
+                    const char *name = request == VT_ACTIVATE ? "activate" : request == VT_WAITACTIVE ? "wait"
+                                     : request == KDSETMODE && value == KD_TEXT ? "text" : "other";
+                    fprintf(stderr, "%s %d\\n", name, value);
+                    return 0;
                 }
 
                 int main(int argc, char **argv) {
@@ -133,6 +150,7 @@ class DisconnectPendingBoCleanupTests(unittest.TestCase):
                     egl_ctx e = {.dpy = EGL_NO_DISPLAY};
                     pane_runtime panes = {0};
 
+                    card_fd = d.fd;
                     display_drm_set_mode(&d, &g);
                     display_page_flip(&d, &g);
                     if (argc > 1) display_on_page_flip(d.fd, 1, 0, 0, &g);
@@ -171,6 +189,13 @@ class DisconnectPendingBoCleanupTests(unittest.TestCase):
         self.assertEqual(
             result.stdout.strip(),
             "wait_timeout_ms=0 added_fbs=2 released_buffers=2 removed_fbs=2 bo0_locked=0 bo1_locked=0",
+        )
+
+    def test_console_comes_back_after_the_display_is_released(self) -> None:
+        result = subprocess.run([str(self.binary), "complete"], check=True, capture_output=True, text=True, timeout=5)
+        self.assertEqual(
+            result.stderr.splitlines(),
+            ["/dev/tty0 card_open=0", "activate 1", "wait 1", "/dev/tty1 card_open=0", "text 0"],
         )
 
     def test_disconnect_flip_timeout_releases_both_current_and_pending_gbm_buffers(self) -> None:

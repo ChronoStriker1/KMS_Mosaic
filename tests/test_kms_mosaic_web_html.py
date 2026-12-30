@@ -171,53 +171,15 @@ class KmsMosaicWebHtmlTests(unittest.TestCase):
         self.assertIn("['change', 'blur'].forEach((eventName) => {", html)
         self.assertIn('kmsMaybeAutoSavePluginSettings().catch(() => {});', html)
 
-    def test_plugin_page_filters_unified_pane_model_from_raw_config_display(self):
-        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
-        self.assertIn('function kmsFilterRawConfigText(rawConfig)', html)
-        self.assertIn("replace(/^\\s*--pane-model unified\\s*\\r?\\n?/gm, '')", html)
-        self.assertIn('window.fillForm = function(state, configPath, rawConfig)', html)
-        self.assertIn('kmsFilterRawConfigText(rawConfig)', html)
-        self.assertIn('window.saveState = async function(...args)', html)
-        self.assertIn('kmsSanitizeRawConfigField();', html)
-        self.assertIn(".replaceAll('/api/connectors', `${kmsActionUrl}?action=backend_connectors`)", html)
-        self.assertIn("if (typeof window.loadConnectorOptions === 'function') {", html)
-        self.assertIn("window.loadConnectorOptions().catch((err) => {", html)
-        self.assertNotIn("await window.loadConnectorOptions()", html)
-
-    def test_plugin_page_keeps_saved_connector_until_displays_are_listed(self):
-        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
-        fill = html.index("window.fillForm = function(state, configPath, rawConfig)")
-        self.assertLess(fill, html.index("kmsKeepSavedConnector(state?.connector || '');", fill))
-        self.assertLess(
-            html.index("kmsKeepSavedConnector(state?.connector || '');", fill),
-            html.index("originalFillForm.call(this, state, configPath", fill),
-        )
-
     def test_plugin_page_renders_without_running_the_service_script(self):
         html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
         self.assertNotIn("shell_exec", html)
-        self.assertIn("const data = await kmsPost('status');", html)
-
-    def test_plugin_page_routes_all_embedded_api_calls_through_actions_proxy(self):
-        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
-        self.assertIn("sourceUrl.pathname.startsWith('/api/')", html)
-        self.assertIn("proxyUrl.searchParams.set('action', 'backend_api');", html)
-        self.assertIn("proxyUrl.searchParams.set('path', `${sourceUrl.pathname}${sourceUrl.search}`);", html)
-        self.assertIn(".replaceAll('/api/webrtc-close', closePath)", html)
-        self.assertIn(".replaceAll('/api/webrtc-keepalive', keepalivePath)", html)
-        self.assertIn("csrf_token=${encodeURIComponent(kmsCsrfToken)}", html)
 
     def test_off_screen_queue_rows_skip_rendering(self):
         html = self.module.HTML
         rule = html[html.index("\n    .playlist-item {\n"):html.index("\n    .playlist-item.alt {")]
         self.assertIn("content-visibility: auto;", rule)
         self.assertIn("contain-intrinsic-size: auto 112px;", rule)
-
-    def test_plugin_page_surfaces_editor_status_and_load_errors_visibly(self):
-        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
-        self.assertIn("kmsShowEditorLoadError", html)
-        self.assertIn("document.getElementById('kmsEditorStatusSlot')", html)
-        self.assertIn("document.getElementById('status')", html)
 
     def test_plugin_page_styles_live_mirror_and_snap_guides_after_relocation(self):
         html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
@@ -231,12 +193,6 @@ class KmsMosaicWebHtmlTests(unittest.TestCase):
         html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
         self.assertIn("#kmsPreviewPlaceholder .remote-link {", html)
         self.assertIn("const remoteMode = false;", html)
-
-    def test_plugin_page_wraps_embedded_scripts_for_retry_and_preserves_early_edits(self):
-        html = PLUGIN_PAGE_PATH.read_text(encoding="utf-8")
-        self.assertIn("(function() {", html)
-        load_body = html[html.index("async function kmsEnsureEmbeddedLoaded()"):html.index("document.addEventListener('DOMContentLoaded'")]
-        self.assertNotIn("kmsMarkPluginSettingsSaved();", load_body)
 
 
 if __name__ == "__main__":

@@ -8,12 +8,17 @@ permissions:
   contents: read
 jobs:
   tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Run hardware-independent checks
+      - name: Install libraries
         run: |
-          for check in tests/test_*.js; do node "$check" || exit 1; done
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            pkg-config libdrm-dev libgbm-dev libegl-dev libgles-dev libmpv-dev libvterm-dev libfreetype-dev \
+            libfontconfig-dev php-cli php-curl python3-aiortc python3-av
+      - name: Run hardware-independent checks
+        run: scripts/run_tests.sh

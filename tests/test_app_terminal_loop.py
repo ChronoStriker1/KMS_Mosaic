@@ -112,6 +112,10 @@ PROBE = """
         eventfd_write(wake[1], 1);
     }
 
+    int inotify_add_watch(int fd, const char *path, uint32_t mask) {
+        return strcmp(path, "/tmp") == 0 ? -1 : (int)syscall(SYS_inotify_add_watch, fd, path, mask);
+    }
+
     int poll(struct pollfd *fds, nfds_t count, int timeout_ms) {
         static double stop_at;
         struct timespec now, timeout = {.tv_sec = timeout_ms / 1000, .tv_nsec = timeout_ms % 1000 * 1000000L};

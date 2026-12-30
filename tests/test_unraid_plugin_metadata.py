@@ -96,6 +96,22 @@ class UnraidPluginMetadataTests(unittest.TestCase):
         text = MACOS_BUILD.read_text(encoding="utf-8")
         self.assertIn('-e STRIP_BIN="${STRIP_BIN:-0}"', text)
 
+    def test_package_bundles_libva_new_enough_for_current_mesa(self) -> None:
+        for name in ("macos_build_pkg.sh", "_container_build.sh"):
+            src = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertIn("LIBVA_VERSION=2.24.1", src, name)
+            self.assertIn('sha256sum -c -', src, name)
+            self.assertIn('install -m0755 "$LIBVA_BUILD/build/va/$lib.so.2" "$LIBDIR/$lib.so.2"', src, name)
+            self.assertIn("for needed in libmpv.so.2 libvterm.so.0; do", src, name)
+
+    def test_package_builds_against_libmpv_with_dmabuf_modifier_support(self) -> None:
+        self.assertIn('BASE_IMAGE="${BASE_IMAGE:-debian:trixie}"', MACOS_BUILD.read_text(encoding="utf-8"))
+
+    def test_packaged_launcher_limits_malloc_arenas(self) -> None:
+        for name in ("macos_build_pkg.sh", "_container_build.sh"):
+            src = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            self.assertIn('export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"', src, name)
+
     def test_makefile_rebuilds_binary_when_headers_change(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("HDR = $(wildcard src/*.h)", makefile)

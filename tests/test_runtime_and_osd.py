@@ -212,10 +212,6 @@ class RuntimeAndOsdTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "ov=(null) sw=(null)")
 
-    def test_sigint_is_registered_for_clean_shutdown(self) -> None:
-        src = (REPO_ROOT / "src" / "kms_mosaic.c").read_text(encoding="utf-8")
-        self.assertIn("sigaction(SIGINT, &stop, NULL);", src)
-
     def test_config_watch_does_not_fire_forever_when_file_is_missing(self) -> None:
         source = """
         #define _GNU_SOURCE

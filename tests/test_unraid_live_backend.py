@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import pathlib
@@ -7,12 +8,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -25,10 +28,17 @@ CONFIG_TEXT = (
 READ_ACTIONS = ("backend_html", "backend_state", "backend_connectors")
 
 
+PORTS = itertools.count(20000 + os.getpid() % 600 * 20)
+
+
 def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    for port in PORTS:
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
 
 
 UNRAID_PREPEND = """<?php
@@ -109,7 +119,6 @@ class LiveBackendTests(unittest.TestCase):
         actions = actions.replace("/usr/local/bin", str(self.bin))
         (self.tmp / "actions.php").write_text(actions, encoding="utf-8")
         self.env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "PHP_CLI_SERVER_WORKERS": "4"}
-        self.php_port = free_port()
         self.start_php()
 
     def write_script(self, name, text):
@@ -143,6 +152,7 @@ class LiveBackendTests(unittest.TestCase):
         process.wait()
 
     def start_php(self, *options):
+        self.php_port = free_port()
         self.php = self.spawn(
             ["php", "-d", "display_errors=1", "-d", f"auto_prepend_file={self.prepend}", *options, "-S", f"127.0.0.1:{self.php_port}", "-t", str(self.tmp)],
             self.php_port,
@@ -385,6 +395,71 @@ class LiveBackendTests(unittest.TestCase):
             self.service_log.read_text(encoding="utf-8").splitlines(),
             ["restart", "status", "start", "status", "stop", "status", "restart", "status", "status"],
         )
+
+    def start_recording_backend(self):
+        requests = []
+
+        class Backend(BaseHTTPRequestHandler):
+            def do_GET(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                requests.append((self.command, self.path, self.headers.get("Range"), self.rfile.read(length)))
+                body = b"0123456789"
+                self.send_response(206 if self.headers.get("Range") else 200)
+                for name, value in (
+                    ("Content-Type", "video/mp4"), ("Content-Length", str(len(body))), ("Content-Range", "bytes 0-9/99"),
+                    ("X-Media-Duration", "6.000"), ("Cache-Control", "max-age=60"), ("Set-Cookie", "secret=1"),
+                ):
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", self.port), Backend)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return requests
+
+    def test_media_and_thumbnails_are_streamed_with_their_headers(self):
+        requests = self.start_recording_backend()
+        path = "/mnt/user/a b&c é.mp4"
+        quoted = urllib.parse.quote(path, safe="")
+        for action, endpoint, unbuffered in (("backend_media", "media", "no"), ("backend_thumb", "thumb.jpg", None)):
+            with self.subTest(action=action):
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{self.php_port}/actions.php?action={action}&path={quoted}",
+                    headers={"Range": "bytes=0-9"},
+                )
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=30) as response:
+                    self.assertEqual((response.status, response.read()), (206, b"0123456789"))
+                    self.assertEqual(response.headers["Content-Type"], "video/mp4")
+                    self.assertEqual(response.headers["Content-Range"], "bytes 0-9/99")
+                    self.assertEqual(response.headers["X-Media-Duration"], "6.000")
+                    self.assertEqual(response.headers["X-Accel-Buffering"], unbuffered)
+                    self.assertIsNone(response.headers["Set-Cookie"])
+                self.assertEqual(requests.pop(), ("GET", f"/api/{endpoint}?path={quoted}", "bytes=0-9", b""))
+
+    def test_only_known_editor_requests_reach_the_web_service(self):
+        requests = self.start_recording_backend()
+
+        def ask(path, form=None):
+            return self.request_raw(f"action=backend_api&path={urllib.parse.quote(path, safe='')}", form)[0]
+
+        self.assertEqual(ask("/api/history/diff?id=5"), 200)
+        self.assertEqual(ask("/api/scenes/apply", {"payload": '{"id": "é"}', "csrf_token": self.csrf_token}), 200)
+        self.assertEqual(
+            requests, [("GET", "/api/history/diff?id=5", None, b""), ("POST", "/api/scenes/apply", None, '{"id": "é"}'.encode())],
+        )
+        for path in (
+            "", "/api/monitors", "/api/config", "/api/health/../config", "http://127.0.0.1/api/health",
+            "//evil.example/api/health", "/api/health\r\nX-Evil: 1",
+        ):
+            self.assertEqual(ask(path), 500, path)
+        self.assertEqual(len(requests), 2)
 
     def test_saving_plugin_settings_preserves_existing_log_enable(self) -> None:
         self.cfg.write_text(

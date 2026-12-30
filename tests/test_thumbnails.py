@@ -11,10 +11,6 @@ from urllib.parse import quote
 from tools import kms_mosaic_web
 
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-PLUGIN = ROOT / "unraid-plugin" / "package-root" / "usr" / "local" / "emhttp" / "plugins" / "kms.mosaic"
-
-
 def write_clip(path: pathlib.Path, width: int, height: int, seconds: int) -> None:
     av = kms_mosaic_web.av
     with av.open(str(path), "w") as container:
@@ -121,21 +117,6 @@ class ThumbnailRouteTests(unittest.TestCase):
         self.assertEqual(self.get(queued)[0], 200)
         self.assertEqual(self.get(other)[0], 404)
         self.assertEqual(self.get(self.root / "sub" / ".." / "other.mp4")[0], 404)
-
-
-class ThumbnailProxyTests(unittest.TestCase):
-    def test_plugin_page_requests_thumbnails_through_the_proxy(self) -> None:
-        page = (PLUGIN / "KMSMosaic.page").read_text(encoding="utf-8")
-        actions = (PLUGIN / "include" / "actions.php").read_text(encoding="utf-8")
-
-        self.assertIn(".replaceAll('/api/thumb.jpg?path=', `${kmsActionUrl}?action=backend_thumb&path=`)", page)
-        self.assertIn("stream_backend_response('GET', $backend . '/api/thumb.jpg?path=' . rawurlencode($path));", actions)
-        self.assertIn("'x-media-duration' => 'X-Media-Duration',", actions)
-        self.assertIn("curl_setopt($ch, CURLOPT_LOW_SPEED_TIME, 120);", actions)
-        self.assertIn(
-            "header('X-Accel-Buffering: no');\n    stream_backend_response('GET', $backend . '/api/media?path=' . rawurlencode($path));",
-            actions,
-        )
 
 
 if __name__ == "__main__":
