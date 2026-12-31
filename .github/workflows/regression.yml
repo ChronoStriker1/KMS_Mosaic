@@ -19,6 +19,6 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             pkg-config libdrm-dev libgbm-dev libegl-dev libgles-dev libmpv-dev libvterm-dev libfreetype-dev \
-            libfontconfig-dev php-cli php-curl python3-aiortc python3-av
+            libfontconfig-dev php-cli php-curl python3-aiortc python3-av mpv
       - name: Run hardware-independent checks
         run: scripts/run_tests.sh

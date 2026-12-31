@@ -125,6 +125,15 @@ Examples:
 
 Replace connector names, modes, commands, and file paths to match the host. A single video loops automatically unless a playlist is in use. See `./kms_mosaic --help` for the available options.
 
+To play a pane's list in order and continue at the same video after a restart, copy `tools/mpv/kms_mosaic_resume.lua` to the host, leave out `--shuffle`, and give each pane its own file to remember the place in:
+
+```sh
+--pane-mpv-opt 2 scripts=/path/to/kms_mosaic_resume.lua
+--pane-mpv-opt 2 script-opts=kms_resume=/path/to/place-2
+```
+
+The place follows the video when the list is reordered. If that video was removed, playback continues at the same position in the list. Keep the file on a disk that tolerates a small write for every video.
+
 For packaged Unraid installations, use `/usr/local/bin/kms_mosaic`, which sets up library paths, instead of the internal `kms_mosaic.bin`.
 
 ## Web interface
